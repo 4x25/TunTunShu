@@ -18,6 +18,9 @@
     "preview": "npm run start"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.113",
+    "@ai-sdk/google": "^4.0.130",
+    "@ai-sdk/openai": "^4.0.127",
     "@gravity-ui/icons": "^2.22.0",
     "@heroui/react": "^3.2.6",
     "@heroui/styles": "^3.2.6",
@@ -27,6 +30,7 @@
     "@noble/hashes": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "ahooks": "^3.10.0",
+    "ai": "^7.0.187",
     "hono": "^4.13.8",
     "postgres": "^4.2.0",
     "react": "^19.2.8",

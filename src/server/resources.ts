@@ -14,6 +14,10 @@ import {
 } from "./newapi.ts";
 import { checkinSnapshot, directCheckin, today } from "./checkin.ts";
 import { fetchPerf, rowPerf } from "./perf.ts";
+import { endpointTypes } from "../shared/model-diagnostics.ts";
+import { loadModelTarget } from "./model-target.ts";
+import { testUpstreamModel } from "./model-test.ts";
+import { fingerprintUpstreamModel } from "./model-fingerprint.ts";
 import { findTask, startTask, withSite, type TaskStatus } from "./tasks.ts";
 
 const names = ["sites", "accounts", "api-keys", "upstream-models"] as const;
@@ -24,7 +28,7 @@ const id = z
   .pipe(
     z
       .string()
-      .regex(/^[1-9]\d{0,18}$/)
+      .refine((value) => /^[1-9]\d{0,18}$/.test(value), { abort: true })
       .refine((value) => BigInt(value) <= 9223372036854775807n),
   );
 const text = z.string().trim().min(1).max(500);
@@ -43,17 +47,22 @@ const accountForm = z.object({
   enabled,
 });
 const modelForm = z.object({ name: text });
+const defaultEndpointType = (modelId: string) => {
+  const normalized = modelId.toLowerCase();
+  if (normalized.includes("gpt")) return "openai_responses";
+  if (
+    ["claude", "anthropic", "opus", "fable", "sonnet", "haiku"].some(
+      (name) => normalized.includes(name),
+    )
+  )
+    return "claude_messages";
+  if (normalized.includes("gemini")) return "gemini_generate";
+  return "openai_chat";
+};
 const modelPatch = z.object({
   modelId: id.nullable().optional(),
   enabled,
-  endpointType: z
-    .enum([
-      "openai_chat",
-      "openai_responses",
-      "claude_messages",
-      "gemini_generate",
-    ])
-    .optional(),
+  endpointType: z.enum(endpointTypes).optional(),
 });
 const pageQuery = z.object({
   pageIndex: z.coerce.number().int().min(1).max(1_000_000).default(1),
@@ -208,7 +217,7 @@ async function modelSync(keyId: string) {
     if (current?.key !== key.key || current.upstream_status !== 1)
       throw new Error("Key 已变更，请重试");
     for (const name of modelNames)
-      await tx`insert into tts.upstream_models(api_key_id,name,status) values (${keyId},${name},'healthy') on conflict(api_key_id,name) do update set status='healthy'`;
+      await tx`insert into tts.upstream_models(api_key_id,name,status,endpoint_type) values (${keyId},${name},'healthy',${defaultEndpointType(name)}) on conflict(api_key_id,name) do update set status='healthy'`;
     await tx`delete from tts.upstream_models where api_key_id=${keyId} and not(name=any(${modelNames}::text[]))`;
     await tx`update tts.api_keys set status='healthy' where id=${keyId}`;
     await tx`insert into tts.system_task_logs(task_type,status,site_id,account_id,api_key_id,message)
@@ -618,6 +627,18 @@ resources.post("/models", async (c) => {
   const [row] =
     await database()`insert into tts.models(name) values (${name}) returning id`;
   return c.json(row, 201);
+});
+resources.post("/upstream-models/:id/test", async (c) => {
+  const { kind } = z.object({ kind: z.enum(["chat", "vision", "tool"]) })
+    .parse(await json(c.req.raw));
+  const target = await loadModelTarget(id.parse(c.req.param("id")));
+  if (!target) throw new Missing("上游模型不存在");
+  return c.json(await testUpstreamModel(target, kind, c.req.raw.signal));
+});
+resources.post("/upstream-models/:id/fingerprint", async (c) => {
+  const target = await loadModelTarget(id.parse(c.req.param("id")));
+  if (!target) throw new Missing("上游模型不存在");
+  return c.json(await fingerprintUpstreamModel(target, c.req.raw.signal));
 });
 resources.patch("/upstream-models/:id", async (c) => {
   const form = modelPatch.parse(await json(c.req.raw));

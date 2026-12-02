@@ -25,12 +25,16 @@ import {
   Calendar,
   CalendarXmark,
   CircleCheck,
+  Comment,
   Copy,
   Ellipsis,
+  Fingerprint,
   Magnifier,
   Pencil,
+  Picture,
   TrashBin,
   TriangleExclamation,
+  Wrench,
 } from "@gravity-ui/icons";
 import { Icon } from "@iconify/react";
 import { useDebounce } from "ahooks";
@@ -38,6 +42,8 @@ import { useSearchParams } from "react-router";
 import { scriptVersion } from "../../../shared/script";
 import { api, tokenKey } from "../../lib/api";
 import { ResourceDialog, type Edit } from "./ResourceDialog";
+import { ModelDiagnosticDialog } from "./ModelDiagnosticDialog";
+import { diagnosticLabels, useModelDiagnostic } from "./useModelDiagnostic";
 import brandIcons from "./endpoint-icons.json";
 import { usePage, type Row } from "./usePage";
 
@@ -120,6 +126,12 @@ const endpoints = {
   gemini_generate: "Gemini Generate",
 };
 const endpointTypes = Object.keys(endpoints) as Array<keyof typeof endpoints>;
+const modelDiagnostics = [
+  { kind: "fingerprint", Icon: Fingerprint },
+  { kind: "chat", Icon: Comment },
+  { kind: "vision", Icon: Picture },
+  { kind: "tool", Icon: Wrench },
+] as const;
 const endpointIcons = {
   openai_chat: brandIcons.openai,
   openai_responses: brandIcons.codex,
@@ -138,7 +150,7 @@ function RowAction({
   label,
   detail,
   separator,
-  variant = "secondary",
+  variant = "outline",
   disabled,
   pending,
   onPress,
@@ -147,7 +159,7 @@ function RowAction({
   label: string;
   detail?: string;
   separator?: boolean;
-  variant?: "secondary" | "danger";
+  variant?: "outline" | "danger-soft";
   disabled?: boolean;
   pending?: boolean;
   onPress?: () => void;
@@ -286,6 +298,7 @@ function ResourceColumn({
   const [busy, setBusy] = useState<Record<string, string>>({});
   const [remove, setRemove] = useState<Row | null>(null);
   const [loginHelp, setLoginHelp] = useState(false);
+  const diagnostic = useModelDiagnostic();
   const isSite = column.path === "sites";
   const isAccount = column.path === "accounts";
   const isKey = column.path === "api-keys";
@@ -573,11 +586,25 @@ function ResourceColumn({
                         </ListBox>
                       </ComboBox.Popover>
                     </ComboBox>
-                    {row.perf && (
-                      <div>
-                        <Performance perf={row.perf} />
-                      </div>
-                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>{row.perf && <Performance perf={row.perf} />}</div>
+                      <ButtonGroup
+                        aria-label={`${row.name}测试操作`}
+                        className="ml-auto shrink-0 [&>[data-slot=tooltip-trigger]:first-child>.button]:rounded-s-3xl [&>[data-slot=tooltip-trigger]:last-child>.button]:rounded-e-3xl"
+                      >
+                        {modelDiagnostics.map(({ kind, Icon }, index) => (
+                          <RowAction
+                            key={kind}
+                            label={diagnosticLabels[kind]}
+                            separator={index > 0}
+                            disabled={!!pending}
+                            onPress={() => void diagnostic.run({ id: row.id, name: row.name, kind })}
+                          >
+                            <Icon aria-hidden="true" />
+                          </RowAction>
+                        ))}
+                      </ButtonGroup>
+                    </div>
                   </div>
                 )}
                 {!isModel && (
@@ -630,6 +657,25 @@ function ResourceColumn({
                           <Magnifier aria-hidden="true" />
                         )}
                       </RowAction>
+                      {isSite && (
+                        <RowAction
+                          separator
+                          label="打开站点"
+                          onPress={() => {
+                            if (!row.origin) return;
+                            const origin = new URL(row.origin);
+                            if (["http:", "https:"].includes(origin.protocol)) {
+                              window.open(
+                                origin.origin,
+                                "_blank",
+                                "noopener,noreferrer",
+                              );
+                            }
+                          }}
+                        >
+                          <ArrowUpRightFromSquare aria-hidden="true" />
+                        </RowAction>
+                      )}
                       {isAccount && (
                         <>
                           <RowAction
@@ -733,7 +779,7 @@ function ResourceColumn({
                       <RowAction
                         separator
                         label="删除"
-                        variant="danger"
+                        variant="danger-soft"
                         disabled={isKey || !!pending}
                         onPress={isKey ? undefined : () => setRemove(row)}
                       >
@@ -757,6 +803,7 @@ function ResourceColumn({
           </Button>
         )}
       </div>
+      {isModel && <ModelDiagnosticDialog diagnostic={diagnostic} endpoints={endpoints} />}
       {loginHelp && (
         <Modal>
           <Modal.Backdrop isOpen onOpenChange={setLoginHelp}>
