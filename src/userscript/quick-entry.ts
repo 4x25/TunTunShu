@@ -5,11 +5,11 @@ import {
   savedId,
   tts,
 } from "./tts-client.ts";
-import { TTS_UPSTREAM_UI as capsule } from "./capsule.js";
-import { resolveAuth } from "./auth.js";
-import { ensureAccessToken } from "./access-token.js";
-import { ensureApiKeys } from "./api-keys.js";
-import { toast } from "./toast.js";
+import { TTS_UPSTREAM_UI as capsule } from "./capsule.ts";
+import { resolveAuth } from "./auth.ts";
+import { ensureAccessToken } from "./access-token.ts";
+import { ensureApiKeys } from "./api-keys.ts";
+import { toast } from "./toast.ts";
 
 export async function detectNewApi() {
   try {

@@ -1,5 +1,5 @@
-import { installUpstreamLogin } from "./upstream-login.js";
-import { TTS_UPSTREAM_UI as capsule } from "./capsule.js";
+import { installUpstreamLogin } from "./upstream-login.ts";
+import { TTS_UPSTREAM_UI as capsule } from "./capsule.ts";
 import { detectNewApi, runQuickEntry } from "./quick-entry.ts";
 
 installUpstreamLogin(capsule);

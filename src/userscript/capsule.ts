@@ -1,22 +1,36 @@
+import type { UpstreamUser } from "./types.ts";
+
+interface Position {
+  left: number;
+  top: number;
+}
+interface DragState extends Position {
+  id: number;
+  startX: number;
+  startY: number;
+  moved: boolean;
+}
+type Mode = "hidden" | "idle" | "busy" | "active" | "failed";
+
 // ── 小胶囊按钮:免登与快捷录入唯一的页面入口 ─────────────────────
 // 状态机: hidden(未识别 new-api) / idle(快捷录入) / busy(进行中)
 //         / active(免登中) / failed(免登失败)
 var TTS_UPSTREAM_UI = (function () {
-  var button = null;
-  var bar = null;
-  var label = null;
-  var mode = "hidden";
+  let button: HTMLButtonElement | null = null;
+  let bar: HTMLDivElement | null = null;
+  let label: HTMLSpanElement | null = null;
+  let mode: Mode = "hidden";
   var activeName = "";
-  var exitHandler = null;
-  var idleHandler = null;
+  let exitHandler: (() => void) | null = null;
+  let idleHandler: (() => void) | null = null;
   // 拖拽状态与位置持久化(当前标签页,存 sessionStorage)。
   var POS_KEY = "tts-capsule-pos";
-  var dragState = null;
+  let dragState: DragState | null = null;
   var suppressClick = false;
   function hostNode() {
     return document.body || document.documentElement || null;
   }
-  function clampNumber(value, min, max) {
+  function clampNumber(value: number, min: number, max: number) {
     if (typeof value !== "number" || !isFinite(value)) return min;
     return Math.max(min, Math.min(max, value));
   }
@@ -33,7 +47,7 @@ var TTS_UPSTREAM_UI = (function () {
       height: height,
     };
   }
-  function setPosition(left, top) {
+  function setPosition(left: number, top: number) {
     if (!button) return;
     button.style.left = left + "px";
     button.style.top = top + "px";
@@ -43,7 +57,7 @@ var TTS_UPSTREAM_UI = (function () {
 
   // 把记录的 left/top 应用回胶囊;越界时向内收,保证按钮始终可见。
   // 没有记录(首次注入)时默认停在页面左下角。
-  function applyPosition(pos) {
+  function applyPosition(pos: Position | null) {
     if (!button) return;
     if (!pos) {
       button.style.left = "20px";
@@ -60,7 +74,7 @@ var TTS_UPSTREAM_UI = (function () {
       clampNumber(pos.top, 0, Math.max(0, size.height - height)),
     );
   }
-  function readStoredPosition() {
+  function readStoredPosition(): Position | null {
     try {
       var raw = sessionStorage.getItem(POS_KEY);
       if (!raw) return null;
@@ -76,7 +90,7 @@ var TTS_UPSTREAM_UI = (function () {
     } catch {}
     return null;
   }
-  function storePosition(left, top) {
+  function storePosition(left: number, top: number) {
     try {
       sessionStorage.setItem(
         POS_KEY,
@@ -87,7 +101,7 @@ var TTS_UPSTREAM_UI = (function () {
       );
     } catch {}
   }
-  function onPointerDown(event) {
+  function onPointerDown(event: PointerEvent) {
     if (!button || (event.button !== undefined && event.button !== 0)) return;
     var rect = button.getBoundingClientRect
       ? button.getBoundingClientRect()
@@ -110,7 +124,7 @@ var TTS_UPSTREAM_UI = (function () {
       } catch {}
     }
   }
-  function onPointerMove(event) {
+  function onPointerMove(event: PointerEvent) {
     if (!dragState) return;
     if (event.pointerId != null && event.pointerId !== dragState.id) return;
     var dx = event.clientX - dragState.startX;
@@ -128,7 +142,7 @@ var TTS_UPSTREAM_UI = (function () {
     );
     if (event.preventDefault) event.preventDefault();
   }
-  function onPointerUp(event) {
+  function onPointerUp(event: PointerEvent) {
     if (!dragState) return;
     if (event.pointerId != null && event.pointerId !== dragState.id) return;
     var moved = dragState.moved;
@@ -151,7 +165,8 @@ var TTS_UPSTREAM_UI = (function () {
     }
   }
   function ensure() {
-    if (button || !hostNode()) return;
+    const host = hostNode();
+    if (button || !host) return;
     button = document.createElement("button");
     button.type = "button";
     button.title = "囤囤鼠脚本";
@@ -174,13 +189,13 @@ var TTS_UPSTREAM_UI = (function () {
     button.addEventListener("pointermove", onPointerMove);
     button.addEventListener("pointerup", onPointerUp);
     button.addEventListener("pointercancel", onPointerUp);
-    hostNode().appendChild(button);
+    host.appendChild(button);
     applyPosition(readStoredPosition());
     paint();
   }
   function paint() {
     ensure();
-    if (!button) return;
+    if (!button || !label || !bar) return;
     if (mode === "hidden") {
       button.style.display = "none";
       return;
@@ -238,7 +253,7 @@ var TTS_UPSTREAM_UI = (function () {
   }
   return {
     // 免登 runtime 校验通过:展示「免登中(用户名)」,点击回调 exitLogin。
-    activate: function (user, onExit) {
+    activate: function (user: UpstreamUser, onExit: () => void) {
       activeName =
         user && user.username
           ? String(user.username)
@@ -248,7 +263,7 @@ var TTS_UPSTREAM_UI = (function () {
       paint();
     },
     // 免登前置流程 / 快捷录入共用的分步进度。
-    progress: function (text, pct) {
+    progress: function (text: string, pct: number) {
       mode = "busy";
       ensure();
       if (label) label.textContent = text;
@@ -259,7 +274,7 @@ var TTS_UPSTREAM_UI = (function () {
         button.style.background = "#0a83c4";
       }
     },
-    fail: function (text) {
+    fail: function (text: string) {
       mode = "failed";
       ensure();
       if (label) label.textContent = "免登失败";
@@ -287,7 +302,7 @@ var TTS_UPSTREAM_UI = (function () {
     engaged: function () {
       return mode === "active" || mode === "busy";
     },
-    idleClick: function (handler) {
+    idleClick: function (handler: () => void) {
       idleHandler = handler;
     },
   };

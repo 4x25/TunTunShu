@@ -1,16 +1,53 @@
+import { errorMessage, responseMessage } from "./utils.ts";
+
+interface LoginUser {
+  id: number | string;
+  username: string;
+  role: number;
+}
+interface LoginSession {
+  version: 1;
+  phase: "active";
+  origin: string;
+  accessToken: string;
+  userId: string;
+  user: LoginUser;
+  tabNonce: string;
+  createdAt: number;
+}
+interface LoginUI {
+  progress(label: string, percent: number): void;
+  fail(message: string): void;
+  activate(user: LoginUser, exit: () => void): void;
+}
+type SessionEndpoint = "passkey" | "sessions" | "access_tokens";
+type PageRealm = typeof globalThis &
+  Window & {
+    __TTS_UPSTREAM_LOGIN_SCRIPT__?: string;
+    __TTS_UPSTREAM_LOGIN_PATCHED__?: boolean;
+  };
+interface XhrState {
+  api: boolean;
+  method?: string;
+  refresh?: boolean;
+  logout?: boolean;
+  blocked?: boolean;
+  sessionOnly?: SessionEndpoint | null;
+}
+type Listener = EventListenerOrEventListenerObject;
+
 import { scriptVersion } from "../shared/script.ts";
 
-export function installUpstreamLogin(ui) {
+export function installUpstreamLogin(ui: LoginUI | null) {
   // 页面 realm:Violentmonkey 的 @inject-into page 下 unsafeWindow === window;
   // Tampermonkey 等沙箱环境下 unsafeWindow 才指向真正的页面 window。
-  var PAGE =
-    typeof unsafeWindow !== "undefined" && unsafeWindow
-      ? unsafeWindow
-      : globalThis;
+  const PAGE = (
+    typeof unsafeWindow !== "undefined" ? unsafeWindow : globalThis
+  ) as PageRealm;
 
   const SCRIPT_VERSION = scriptVersion;
-  var MARKER = "__TTS_UPSTREAM_LOGIN_SCRIPT__";
-  var PATCHED = "__TTS_UPSTREAM_LOGIN_PATCHED__";
+  const MARKER = "__TTS_UPSTREAM_LOGIN_SCRIPT__";
+  const PATCHED = "__TTS_UPSTREAM_LOGIN_PATCHED__";
   var SESSION_KEY = "tts-upstream-login";
   var FRAGMENT_PREFIX = "#__tts_upstream_login__?";
   var NEVER_EXPIRES = 253402300799;
@@ -39,7 +76,14 @@ export function installUpstreamLogin(ui) {
     }
   }
 
-  function sessionSet(value) {
+  function sessionSet(
+    value:
+      | LoginSession
+      | (Omit<LoginSession, "phase" | "user"> & {
+          phase: "pending";
+          user: null;
+        }),
+  ) {
     nativeStorageSet.call(sessionStorage, SESSION_KEY, JSON.stringify(value));
   }
 
@@ -49,9 +93,10 @@ export function installUpstreamLogin(ui) {
     } catch {}
   }
 
-  function parseJson(text) {
+  function parseJson(text: string): Record<string, unknown> | null {
     try {
-      return JSON.parse(text);
+      const value: unknown = JSON.parse(text);
+      return asRecord(value);
     } catch {
       return null;
     }
@@ -65,29 +110,39 @@ export function installUpstreamLogin(ui) {
     return value;
   }
 
-  function validUserId(value) {
+  function validUserId(value: unknown): value is string {
     return typeof value === "string" && /^[1-9][0-9]*$/.test(value);
   }
 
-  function validToken(value) {
+  function validToken(value: unknown): value is string {
     return (
       typeof value === "string" && value.length > 0 && !/[\r\n]/.test(value)
     );
   }
 
-  function validUser(value, userId) {
+  function asRecord(value: unknown) {
+    return value && typeof value === "object"
+      ? (value as Record<string, unknown>)
+      : null;
+  }
+
+  function validUser(
+    candidate: unknown,
+    userId: string,
+  ): candidate is LoginUser {
+    const value = asRecord(candidate);
     return (
-      value &&
-      typeof value === "object" &&
+      !!value &&
       String(value.id) === userId &&
       typeof value.username === "string" &&
       typeof value.role === "number"
     );
   }
 
-  function validActive(value) {
+  function validActive(candidate: unknown): candidate is LoginSession {
+    const value = asRecord(candidate);
     return (
-      value &&
+      !!value &&
       value.version === 1 &&
       value.phase === "active" &&
       value.origin === location.origin &&
@@ -111,7 +166,7 @@ export function installUpstreamLogin(ui) {
     history.replaceState(null, "", location.pathname + location.search);
   }
 
-  function renderFailure(message) {
+  function renderFailure(message: string) {
     var text = "囤囤鼠免登失败：" + String(message || "未知错误");
     try {
       document.open();
@@ -137,7 +192,10 @@ export function installUpstreamLogin(ui) {
     }
   }
 
-  function logoutResponseOk(response, body) {
+  function logoutResponseOk(
+    response: Response,
+    body: Record<string, unknown> | null,
+  ) {
     return (
       response.status === 204 || (response.ok && body && body.success === true)
     );
@@ -161,21 +219,22 @@ export function installUpstreamLogin(ui) {
       var legacyBody = parseJson(await legacy.text());
       if (!logoutResponseOk(legacy, legacyBody)) {
         throw new Error(
-          (legacyBody && legacyBody.message) ||
-            "无法清除旧版登录状态 (HTTP " + legacy.status + ")",
+          responseMessage(
+            legacyBody,
+            `无法清除旧版登录状态 (HTTP ${legacy.status})`,
+          ),
         );
       }
       return;
     }
     if (!logoutResponseOk(modern, modernBody)) {
       throw new Error(
-        (modernBody && modernBody.message) ||
-          "无法清除登录状态 (HTTP " + modern.status + ")",
+        responseMessage(modernBody, `无法清除登录状态 (HTTP ${modern.status})`),
       );
     }
   }
 
-  async function requestSelf(accessToken, userId) {
+  async function requestSelf(accessToken: string, userId: string) {
     var response = await nativeFetch(location.origin + "/api/user/self", {
       redirect: "error",
       method: "GET",
@@ -194,8 +253,9 @@ export function installUpstreamLogin(ui) {
       body.success !== true ||
       !validUser(body.data, userId)
     ) {
-      var message = body && (body.message || body.error);
-      throw new Error(message || "AccessToken 无效或用户 ID 不匹配");
+      throw new Error(
+        responseMessage(body, "AccessToken 无效或用户 ID 不匹配"),
+      );
     }
     return body.data;
   }
@@ -220,7 +280,7 @@ export function installUpstreamLogin(ui) {
       return true;
     }
 
-    var pending = {
+    const pending = {
       version: 1,
       phase: "pending",
       origin: location.origin,
@@ -229,7 +289,7 @@ export function installUpstreamLogin(ui) {
       user: null,
       tabNonce: "",
       createdAt: Date.now(),
-    };
+    } as const;
     try {
       sessionSet(pending);
     } catch {
@@ -266,28 +326,30 @@ export function installUpstreamLogin(ui) {
         location.replace(location.origin + "/profile");
       } catch (error) {
         sessionRemove();
-        if (ui) ui.fail(error && error.message ? error.message : error);
-        renderFailure(error && error.message ? error.message : error);
+        const message = errorMessage(error, "未知错误");
+        ui?.fail(message);
+        renderFailure(message);
       }
     })();
     return true;
   }
 
   if (bootstrapFromFragment()) return;
-  var login = readStoredSession();
+  const stored = readStoredSession();
   if (PAGE.opener) {
     sessionRemove();
     return;
   }
-  if (!validActive(login)) {
+  if (!validActive(stored)) {
     if (sessionGet()) sessionRemove();
     return;
   }
   if (PAGE[PATCHED]) return;
   PAGE[PATCHED] = true;
+  const login: LoginSession = stored;
 
-  var shadowUser = JSON.stringify(login.user);
-  var shadowUid = login.userId;
+  let shadowUser: string | null = JSON.stringify(login.user);
+  let shadowUid: string | null = login.userId;
   var loginEnabled = true;
 
   function deactivateLogin() {
@@ -308,7 +370,7 @@ export function installUpstreamLogin(ui) {
     } catch {}
   }
 
-  function persistShadowUser(value) {
+  function persistShadowUser(value: string) {
     var parsed = parseJson(value);
     if (validUser(parsed, login.userId)) {
       shadowUser = value;
@@ -370,29 +432,29 @@ export function installUpstreamLogin(ui) {
     return nativeStorageClear.call(this);
   };
 
-  function isSameOriginApi(url) {
+  function isSameOriginApi(url: URL) {
     return (
       url.origin === location.origin &&
       (url.pathname === "/api" || url.pathname.indexOf("/api/") === 0)
     );
   }
 
-  function isRefresh(url) {
+  function isRefresh(url: URL) {
     return url.pathname === "/api/user/auth/refresh";
   }
 
-  function isLogout(url) {
+  function isLogout(url: URL) {
     return (
       url.pathname === "/api/user/auth/logout" ||
       url.pathname === "/api/user/logout"
     );
   }
 
-  function isPatRotation(url) {
+  function isPatRotation(url: URL) {
     return url.pathname.replace(/\/+$/, "") === "/api/user/token";
   }
 
-  function stripTrailingSlash(path) {
+  function stripTrailingSlash(path: string) {
     var end = path.length;
     while (end > 1 && path.charAt(end - 1) === "/") end--;
     return path.slice(0, end);
@@ -404,7 +466,7 @@ export function installUpstreamLogin(ui) {
   // 对这些端点做响应兜底:成功响应(新版 new-api 的 passkey 接受 PAT)原样透传,
   // 鉴权失败则改写成合成结果。注意 access_tokens 只兜底列表端点本身:其子路径
   // (/catalog、/scopes、/:id)返回形状不同,合成列表会破坏上游安全页渲染。
-  function sessionOnlyKind(url) {
+  function sessionOnlyKind(url: URL): SessionEndpoint | null {
     var path = stripTrailingSlash(url.pathname);
     if (
       path === "/api/user/passkey" ||
@@ -424,7 +486,10 @@ export function installUpstreamLogin(ui) {
     return null;
   }
 
-  function isSessionAuthFailure(status, body) {
+  function isSessionAuthFailure(
+    status: number,
+    body: Record<string, unknown> | null,
+  ) {
     if (status === 401 || status === 403) return true;
     return !!(
       body &&
@@ -433,7 +498,7 @@ export function installUpstreamLogin(ui) {
     );
   }
 
-  function sessionOnlyBody(kind, method) {
+  function sessionOnlyBody(kind: SessionEndpoint, method: string) {
     if (String(method || "GET").toUpperCase() !== "GET") {
       return {
         success: false,
@@ -452,14 +517,18 @@ export function installUpstreamLogin(ui) {
     return { success: true, message: "", data: [] };
   }
 
-  function sessionOnlyResponse(kind, method) {
+  function sessionOnlyResponse(kind: SessionEndpoint, method: string) {
     return new PAGE.Response(JSON.stringify(sessionOnlyBody(kind, method)), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
   }
 
-  function guardSessionOnlyFetch(response, kind, method) {
+  function guardSessionOnlyFetch(
+    response: Response,
+    kind: SessionEndpoint,
+    method: string,
+  ) {
     if (!response) return response;
     var clone;
     try {
@@ -479,14 +548,14 @@ export function installUpstreamLogin(ui) {
       });
   }
 
-  function authHeaders(input) {
+  function authHeaders(input?: HeadersInit) {
     var headers = new PAGE.Headers(input);
     headers.set("Authorization", "Bearer " + login.accessToken);
     headers.set("New-Api-User", login.userId);
     return headers;
   }
 
-  function stripAuthHeaders(input) {
+  function stripAuthHeaders(input?: HeadersInit) {
     var headers = new PAGE.Headers(input);
     headers.delete("Authorization");
     headers.delete("New-Api-User");
@@ -494,7 +563,7 @@ export function installUpstreamLogin(ui) {
     return headers;
   }
 
-  function createAuthBundle(user) {
+  function createAuthBundle(user: LoginUser) {
     var now = Math.floor(Date.now() / 1000);
     return {
       success: true,
@@ -547,7 +616,7 @@ export function installUpstreamLogin(ui) {
         JSON.stringify({
           success: false,
           code: "AUTH_UNAUTHORIZED",
-          message: error && error.message ? error.message : "AccessToken 无效",
+          message: errorMessage(error, "AccessToken 无效"),
         }),
         {
           status: 401,
@@ -589,7 +658,7 @@ export function installUpstreamLogin(ui) {
     var pending = request
       ? nativeFetch(new PAGE.Request(request, next))
       : nativeFetch(target.href, next);
-    var sessionOnly = sessionOnlyKind(target);
+    const sessionOnly = sessionOnlyKind(target);
     if (!sessionOnly) return pending;
     var method = (init && init.method) || (request && request.method) || "GET";
     return pending.then(function (response) {
@@ -613,10 +682,13 @@ export function installUpstreamLogin(ui) {
     xhrProto,
     "statusText",
   );
-  var xhrState = new WeakMap();
-  var xhrListeners = new WeakMap();
+  const xhrState = new WeakMap<XMLHttpRequest, XhrState>();
+  const xhrListeners = new WeakMap<
+    XMLHttpRequest,
+    Record<string, Listener[]>
+  >();
 
-  function clearOwnResponse(xhr) {
+  function clearOwnResponse(xhr: XMLHttpRequest) {
     [
       "readyState",
       "status",
@@ -628,12 +700,17 @@ export function installUpstreamLogin(ui) {
       "getResponseHeader",
     ].forEach(function (name) {
       try {
-        delete xhr[name];
+        Reflect.deleteProperty(xhr, name);
       } catch {}
     });
   }
 
-  xhrProto.addEventListener = function (type, listener, options) {
+  xhrProto.addEventListener = function (
+    type: string,
+    listener: Listener | null,
+    options?: boolean | AddEventListenerOptions,
+  ) {
+    if (!listener) return;
     var listeners = xhrListeners.get(this);
     if (!listeners) {
       listeners = {};
@@ -643,7 +720,12 @@ export function installUpstreamLogin(ui) {
     listeners[type].push(listener);
     return nativeXhrAddListener.call(this, type, listener, options);
   };
-  xhrProto.removeEventListener = function (type, listener, options) {
+  xhrProto.removeEventListener = function (
+    type: string,
+    listener: Listener | null,
+    options?: boolean | EventListenerOptions,
+  ) {
+    if (!listener) return;
     var listeners = xhrListeners.get(this);
     if (listeners && listeners[type]) {
       listeners[type] = listeners[type].filter(function (item) {
@@ -658,18 +740,17 @@ export function installUpstreamLogin(ui) {
     var target = new PAGE.URL(String(url), document.baseURI);
     if (!loginEnabled) {
       xhrState.set(this, { api: false });
-      return nativeXhrOpen.apply(this, arguments);
+      return Reflect.apply(nativeXhrOpen, this, arguments);
     }
     xhrState.set(this, {
       method: String(method || "GET").toUpperCase(),
-      target: target,
       api: isSameOriginApi(target),
       refresh: isSameOriginApi(target) && isRefresh(target),
       logout: isSameOriginApi(target) && isLogout(target),
       blocked: isSameOriginApi(target) && isPatRotation(target),
       sessionOnly: isSameOriginApi(target) ? sessionOnlyKind(target) : null,
     });
-    return nativeXhrOpen.apply(this, arguments);
+    return Reflect.apply(nativeXhrOpen, this, arguments);
   };
 
   xhrProto.setRequestHeader = function (name, value) {
@@ -686,11 +767,12 @@ export function installUpstreamLogin(ui) {
     return nativeXhrSetHeader.call(this, name, value);
   };
 
-  function callSyntheticListeners(xhr, type) {
-    var property = xhr["on" + type];
+  function callSyntheticListeners(xhr: XMLHttpRequest, type: string) {
+    const event = new PAGE.Event(type);
+    const property: unknown = Reflect.get(xhr, "on" + type);
     if (typeof property === "function") {
       try {
-        property.call(xhr);
+        property.call(xhr, event);
       } catch (error) {
         queueMicrotask(function () {
           throw error;
@@ -701,7 +783,8 @@ export function installUpstreamLogin(ui) {
     var current = listeners && listeners[type] ? listeners[type].slice() : [];
     current.forEach(function (listener) {
       try {
-        listener.call(xhr);
+        if (typeof listener === "function") listener.call(xhr, event);
+        else listener.handleEvent(event);
       } catch (error) {
         queueMicrotask(function () {
           throw error;
@@ -710,7 +793,12 @@ export function installUpstreamLogin(ui) {
     });
   }
 
-  function syntheticXhr(xhr, status, body, statusText) {
+  function syntheticXhr(
+    xhr: XMLHttpRequest,
+    status: number,
+    body: unknown,
+    statusText: string,
+  ) {
     var text = JSON.stringify(body);
     clearOwnResponse(xhr);
     Object.defineProperties(xhr, {
@@ -758,7 +846,7 @@ export function installUpstreamLogin(ui) {
       },
       getResponseHeader: {
         configurable: true,
-        value: function (name) {
+        value: function (name: string) {
           return String(name).toLowerCase() === "content-type"
             ? "application/json"
             : null;
@@ -772,8 +860,13 @@ export function installUpstreamLogin(ui) {
     });
   }
 
-  function installSessionOnlyGuard(xhr, kind, method) {
-    var inspected = null;
+  function installSessionOnlyGuard(
+    xhr: XMLHttpRequest,
+    kind: SessionEndpoint,
+    method: string,
+  ) {
+    let inspected: { status: number; statusText: string; text: string } | null =
+      null;
     function nativeText() {
       try {
         if (
@@ -857,8 +950,8 @@ export function installUpstreamLogin(ui) {
     });
   }
 
-  function installRefreshTransform(xhr) {
-    var cached = null;
+  function installRefreshTransform(xhr: XMLHttpRequest) {
+    let cached: string | null = null;
     function transformedText() {
       if (cached !== null) return cached;
       var raw = "";
@@ -934,7 +1027,7 @@ export function installUpstreamLogin(ui) {
         "Bearer " + login.accessToken,
       );
       nativeXhrSetHeader.call(this, "New-Api-User", login.userId);
-      installSessionOnlyGuard(this, state.sessionOnly, state.method);
+      installSessionOnlyGuard(this, state.sessionOnly, state.method ?? "GET");
       return nativeXhrSend.call(this, body);
     }
     if (state.logout) {

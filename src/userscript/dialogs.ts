@@ -1,9 +1,31 @@
+import { errorMessage } from "./utils.ts";
+
+export interface DialogValues {
+  input: string;
+  select: string;
+}
+type DialogResult = { done: true; value: string } | { error: string };
+interface DialogOptions {
+  title: string;
+  desc?: string;
+  note?: string;
+  error?: string;
+  submitText?: string;
+  link?: { href: string; label: string };
+  input?: { type: string; label: string; value?: string; placeholder?: string };
+  select?: {
+    label: string;
+    options: { value: string; label: string }[];
+  } | null;
+  action?: (values: DialogValues) => DialogResult | Promise<DialogResult>;
+}
+
 // ── 安全验证弹窗:密码 / 2FA 动态码 / 设置密码 / 手动粘贴 ──────────
 // opts.action(values) 返回 Promise:
 //   {done:true, value} → 关闭弹窗并 resolve(value);
 //   {error}            → 展示错误并保留弹窗(允许重试);
 //   抛出的异常同样按错误展示。取消/关闭 → resolve(null)。
-function ttsDialog(opts) {
+function ttsDialog(opts: DialogOptions): Promise<string | null> {
   return new Promise(function (resolve) {
     if (!document.body) {
       resolve(null);
@@ -42,7 +64,7 @@ function ttsDialog(opts) {
         "display:inline-block;color:#0a83c4;margin-bottom:10px;";
       box.appendChild(link);
     }
-    var select = null;
+    let select: HTMLSelectElement | null = null;
     if (opts.select && opts.select.options && opts.select.options.length > 1) {
       var selectLabel = document.createElement("div");
       selectLabel.textContent = opts.select.label
@@ -65,7 +87,7 @@ function ttsDialog(opts) {
       }
       box.appendChild(select);
     }
-    var input = null;
+    let input: HTMLInputElement | null = null;
     if (opts.input) {
       var inputLabel = document.createElement("div");
       inputLabel.textContent = opts.input.label ? String(opts.input.label) : "";
@@ -123,7 +145,7 @@ function ttsDialog(opts) {
     document.body.appendChild(overlay);
     var busy = false;
     var settled = false;
-    function close(value) {
+    function close(value: string | null) {
       if (settled) return;
       settled = true;
       try {
@@ -135,7 +157,7 @@ function ttsDialog(opts) {
       }
       resolve(value);
     }
-    function setBusy(next) {
+    function setBusy(next: boolean) {
       busy = next;
       cancel.disabled = next;
       submit.disabled = next;
@@ -165,12 +187,12 @@ function ttsDialog(opts) {
         .then(
           function (result) {
             if (settled) return;
-            if (result && result.done) {
+            if ("done" in result) {
               close(result.value != null ? result.value : values.input);
               return;
             }
             setBusy(false);
-            if (result && result.error) {
+            if ("error" in result && result.error) {
               error.textContent = String(result.error);
               return;
             }
@@ -179,10 +201,7 @@ function ttsDialog(opts) {
           function (cause) {
             if (settled) return;
             setBusy(false);
-            error.textContent =
-              cause && cause.message
-                ? String(cause.message)
-                : "操作失败,请重试";
+            error.textContent = errorMessage(cause, "操作失败,请重试");
           },
         );
     }

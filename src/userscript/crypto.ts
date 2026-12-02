@@ -1,6 +1,11 @@
+interface PasswordEncryptionKey {
+  kid: string;
+  publicKey: string;
+}
+
 // ── 密码加密传输(PASSWORD_LOGIN_ENCRYPTION_ENABLED 站点)────────────
-var passwordEncryptionKey = null;
-function base64FromBuffer(buffer) {
+let passwordEncryptionKey: PasswordEncryptionKey | null = null;
+function base64FromBuffer(buffer: ArrayBuffer) {
   var bytes = new Uint8Array(buffer);
   var binary = "";
   for (var i = 0; i < bytes.length; i++) {
@@ -8,7 +13,7 @@ function base64FromBuffer(buffer) {
   }
   return btoa(binary);
 }
-function pemToDerBuffer(pem) {
+function pemToDerBuffer(pem: string) {
   var body = String(pem)
     .split("-----BEGIN PUBLIC KEY-----")
     .join("")
@@ -21,7 +26,9 @@ function pemToDerBuffer(pem) {
 }
 function readPasswordEncryptionKey() {
   if (passwordEncryptionKey) return Promise.resolve(passwordEncryptionKey);
-  return fetch("/api/user/login/encryption-key", {
+  return fetch(location.origin + "/api/user/login/encryption-key", {
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
     credentials: "include",
     headers: {
       "Cache-Control": "no-store",
@@ -46,7 +53,7 @@ function readPasswordEncryptionKey() {
 }
 
 // 与上游前端一致:RSA-OAEP/SHA-256;超长密码用 v2 信封(AES-GCM 包裹)。
-function encryptPasswordValue(password, key) {
+function encryptPasswordValue(password: string, key: PasswordEncryptionKey) {
   var subtle = crypto && crypto.subtle;
   if (!subtle) {
     return Promise.reject(
@@ -67,7 +74,8 @@ function encryptPasswordValue(password, key) {
     .then(function (publicKey) {
       var encoder = new TextEncoder();
       var plaintext = encoder.encode(password);
-      var maxBytes = publicKey.algorithm.modulusLength / 8 - 66;
+      var maxBytes =
+        (publicKey.algorithm as RsaHashedKeyAlgorithm).modulusLength / 8 - 66;
       if (plaintext.byteLength <= maxBytes) {
         return subtle
           .encrypt(

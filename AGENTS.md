@@ -7,5 +7,5 @@
 - **new-api**：用户级请求使用 PAT 和兼容头 `New-Api-User`；模型列表使用上游 API Key。同时判断 HTTP 状态和 JSON `success`。Key 状态以上游为准，启停调用上游 `PUT /api/token/?status_only=true`。完整拉取并验证列表后才可清理本地过期快照；仍出现在上游列表的过期 Key 保留。站点和上游模型的启停为本地状态。
 - **签到和任务**：直连签到；遇到人机验证先回查签到是否开放，再引导手动完成。批量任务在进程内执行，同站点串行、最多四个站点并发，前端轮询进度。历史状态日志保存在 `tts.system_task_logs`。
 - **上游管理**：`src/client/pages/UpstreamPage` 的四个列表由 URL 决定搜索和选中状态。数据库 ID 以字符串传给客户端，避免 JavaScript 数字精度问题。
-- **油猴脚本**：`src/userscript/main.ts` 及其业务模块由 Vite 打包成 IIFE。服务端生成安装元数据和实例配置。新版 PAT 读取上游可授予的权限目录并全选；保留旧版 token 流程。以 `src/shared/script.ts` 为脚本版本的唯一来源。
+- **油猴脚本**：`src/userscript/` 由 `tsconfig.userscript.json` 严格类型检查，Vite 将 `main.ts` 和业务模块打成单文件 IIFE。服务端生成安装元数据和实例配置。新版 PAT 读取上游可授予的权限目录并全选；保留旧版 token 流程。以 `src/shared/script.ts` 为脚本版本的唯一来源。鉴权和免登测试使用合成响应，不调用真实上游。
 - **校验**：提交前运行 `npm run typecheck`、`npm run lint`、`npm test`、`npm run build`；测试上游写操作时使用模拟响应或经授权的独立实例。

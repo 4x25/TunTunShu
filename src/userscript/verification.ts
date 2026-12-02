@@ -1,13 +1,45 @@
-import { taggedError, responseMessage } from "./utils.js";
-import { napiRequest } from "./auth.js";
+import type { DashboardAuth, DashboardBundle, TokenGrant } from "./types.ts";
+
+interface VerificationMethod {
+  method: string;
+  available: boolean;
+  reason?: string;
+}
+interface Provider {
+  slug: string;
+  name?: string;
+}
+interface VerificationOptions {
+  supported: boolean;
+  context: TokenGrant | null;
+}
+interface VerificationMethods {
+  methods?: VerificationMethod[];
+  oauth_providers?: Provider[];
+  password_encryption_enabled?: boolean;
+}
+interface Request extends VerificationMethods {
+  scope: string;
+  context: TokenGrant | null;
+  encryptionEnabled: boolean;
+  methods: VerificationMethod[];
+  providers: Provider[];
+  complete: (proof: string) => Promise<string>;
+}
+type VerificationResult =
+  | { ok: true; proof: string }
+  | { ok: false; code: string; message: string };
+
+import { taggedError, responseMessage } from "./utils.ts";
+import { napiRequest } from "./auth.ts";
 import {
   readPasswordEncryptionKey,
   encryptPasswordValue,
   hasSubtleCrypto,
-} from "./crypto.js";
-import { ttsDialog } from "./dialogs.js";
-import { verifyOAuth } from "./oauth.js";
-import { probeToken, scopedTokenCheck } from "./access-token.js";
+} from "./crypto.ts";
+import { ttsDialog } from "./dialogs.ts";
+import { verifyOAuth } from "./oauth.ts";
+import { probeToken, scopedTokenCheck } from "./access-token.ts";
 
 var ACCESS_TOKEN_SCOPE = "access_token.generate";
 var PASSWORD_SET_SCOPE = "account.password.set";
@@ -18,7 +50,7 @@ var PASSWORD_SET_SCOPE = "account.password.set";
 // 一次性 step-up proof。这里复刻上游前端的「验证方式 → proof → 建令牌」链路,
 // 并保留旧版(GET /api/user/token)与过渡版(rc.34–40,POST + proof)的回退。
 
-function findMethod(methods, name) {
+function findMethod(methods: VerificationMethod[], name: string) {
   for (var i = 0; i < methods.length; i++) {
     var method = methods[i];
     if (method && method.method === name && method.available === true) {
@@ -27,7 +59,7 @@ function findMethod(methods, name) {
   }
   return null;
 }
-function unavailableReason(methods) {
+function unavailableReason(methods: VerificationMethod[]) {
   for (var i = 0; i < methods.length; i++) {
     var method = methods[i];
     if (
@@ -43,12 +75,12 @@ function unavailableReason(methods) {
 }
 
 // 用户取消弹窗:抛 cancelled 标记,由 runQuickEntry 静默中止。
-function cancelledOrValue(value) {
+function cancelledOrValue<T>(value: T | null): T {
   if (value == null) throw taggedError("", "cancelled");
   return value;
 }
-function fetchVerificationMethods(auth, scope) {
-  return napiRequest(
+function fetchVerificationMethods(auth: DashboardAuth, scope: string) {
+  return napiRequest<VerificationMethods>(
     "GET",
     "/api/verify/methods?scope=" + encodeURIComponent(scope),
     auth,
@@ -67,8 +99,16 @@ function fetchVerificationMethods(auth, scope) {
 }
 
 // 业务失败是 HTTP 200 + success:false;返回 {ok:false, code, message} 供弹窗重试。
-function postVerify(auth, body) {
-  return napiRequest("POST", "/api/verify", auth, body).then(function (r) {
+function postVerify(
+  auth: DashboardAuth,
+  body: Record<string, unknown>,
+): Promise<VerificationResult> {
+  return napiRequest<{ proof_token: string }>(
+    "POST",
+    "/api/verify",
+    auth,
+    body,
+  ).then(function (r) {
     if (r.status === 401) {
       throw taggedError("登录状态已失效,请刷新页面后重试", "not_logged_in");
     }
@@ -99,14 +139,20 @@ function postVerify(auth, body) {
 
 // ── 密码加密传输(PASSWORD_LOGIN_ENCRYPTION_ENABLED 站点)────────────
 
-function verifyPassword(auth, scope, context, password, encryptionEnabled) {
+function verifyPassword(
+  auth: DashboardAuth,
+  scope: string,
+  context: TokenGrant | null,
+  password: string,
+  encryptionEnabled: boolean,
+) {
   var encrypted = encryptionEnabled
     ? readPasswordEncryptionKey().then(function (key) {
         return encryptPasswordValue(password, key);
       })
     : Promise.resolve(null);
   return encrypted.then(function (payload) {
-    var body = {
+    const body: Record<string, unknown> = {
       method: "password",
       scope: scope,
     };
@@ -120,8 +166,13 @@ function verifyPassword(auth, scope, context, password, encryptionEnabled) {
     return postVerify(auth, body);
   });
 }
-function verifyTwoFactor(auth, scope, context, code) {
-  var body = {
+function verifyTwoFactor(
+  auth: DashboardAuth,
+  scope: string,
+  context: TokenGrant | null,
+  code: string,
+) {
+  const body: Record<string, unknown> = {
     method: "2fa",
     scope: scope,
     code: String(code).trim(),
@@ -133,7 +184,7 @@ function verifyTwoFactor(auth, scope, context, code) {
 // ── OAuth 授权验证(无密码账号设置密码时使用)──────────────────────
 
 // 旧版(≤ rc.33)直接 GET 明文;rc.34–40 该端点要求 X-Security-Proof。
-function legacyAccessTokenFlow(auth) {
+function legacyAccessTokenFlow(auth: DashboardAuth): Promise<string> {
   return napiRequest("GET", "/api/user/token", auth).then(function (r) {
     var json = r.json;
     if (
@@ -190,7 +241,11 @@ function legacyAccessTokenFlow(auth) {
     );
   });
 }
-function passwordDialog(auth, request, initialError) {
+function passwordDialog(
+  auth: DashboardAuth,
+  request: Request,
+  initialError: string,
+) {
   var username =
     auth.user && auth.user.username ? String(auth.user.username) : "";
   return ttsDialog({
@@ -242,20 +297,20 @@ function passwordDialog(auth, request, initialError) {
     },
   }).then(cancelledOrValue);
 }
-function passwordFlow(auth, request) {
+function passwordFlow(auth: DashboardAuth, request: Request) {
   var username =
     auth.user && auth.user.username ? String(auth.user.username) : "";
   // 静默候选:优先重复补齐后的用户名(通过 8–128 位密码策略的默认值);
   // 再试原始用户名——上游验证接口不施加长度策略,存量「密码=短用户名」
   // 的账号仍靠原值命中。两者都失败才弹窗。
-  var candidates = [];
+  const candidates: string[] = [];
   var repeated = defaultPasswordFromUsername(username);
   if (repeated) candidates.push(repeated);
   if (username && candidates.indexOf(username) === -1) {
     candidates.push(username);
   }
   var index = 0;
-  function tryNext(result) {
+  function tryNext(result: VerificationResult | null): Promise<string> {
     if (result && result.ok) return request.complete(result.proof);
     if (
       result &&
@@ -278,7 +333,7 @@ function passwordFlow(auth, request) {
   }
   return tryNext(null);
 }
-function twoFactorFlow(auth, request) {
+function twoFactorFlow(auth: DashboardAuth, request: Request) {
   return ttsDialog({
     title: "安全验证",
     desc: "该账号启用了两步验证,请输入动态验证码后继续。",
@@ -323,8 +378,12 @@ function twoFactorFlow(auth, request) {
     },
   }).then(cancelledOrValue);
 }
-function setAccountPassword(auth, proof, password) {
-  return napiRequest(
+function setAccountPassword(
+  auth: DashboardAuth,
+  proof: string,
+  password: string,
+) {
+  return napiRequest<DashboardBundle>(
     "PUT",
     "/api/user/self",
     auth,
@@ -367,7 +426,7 @@ function setAccountPassword(auth, proof, password) {
 
 // 无密码(OAuth-only)账号:设置密码需要一次 account.password.set 的 OAuth
 // 授权;设置成功后立即用新密码静默验证并创建令牌。
-function setPasswordFlow(auth, request) {
+function setPasswordFlow(auth: DashboardAuth, request: Request) {
   var username =
     auth.user && auth.user.username ? String(auth.user.username) : "";
   var defaultPassword = defaultPasswordFromUsername(username);
@@ -469,7 +528,12 @@ function setPasswordFlow(auth, request) {
     },
   }).then(cancelledOrValue);
 }
-function manualFlow(auth, request, scopedSupported, extraReason) {
+function manualFlow(
+  auth: DashboardAuth,
+  request: Request,
+  scopedSupported: boolean,
+  extraReason?: string,
+) {
   var lines = [];
   if (extraReason) lines.push(extraReason);
   var reason = unavailableReason(request.methods);
@@ -516,7 +580,7 @@ function manualFlow(auth, request, scopedSupported, extraReason) {
           return {
             error: probe.message,
           };
-        if (!scopedSupported)
+        if (!scopedSupported || !request.context)
           return {
             done: true,
             value: token,
@@ -540,11 +604,11 @@ function manualFlow(auth, request, scopedSupported, extraReason) {
 // new-api 密码策略要求 8–128 个字符;用户名不足 8 位时,静默验证与
 // 「默认密码 = 用户名」都会因长度不达标必然失败。这里把用户名重复拼接
 // 到 ≥8 个字符(如 "abc" → "abcabcabc"),仍保持「无需用户输入」的体验。
-function defaultPasswordFromUsername(username) {
+function defaultPasswordFromUsername(username: string) {
   if (!username) return "";
   var units = Array.from(username);
   if (units.length >= 8) return username;
-  var repeated = [];
+  let repeated: string[] = [];
   while (repeated.length < 8) repeated = repeated.concat(units);
   return repeated.join("");
 }
@@ -552,7 +616,11 @@ function defaultPasswordFromUsername(username) {
 // HTTP 明文页面无法用 WebCrypto 做 RSA-OAEP;加密站点只能走手动粘贴。
 var ENCRYPTION_HTTP_REASON =
   "提示:该站点启用了密码加密传输,当前 HTTP 页面无法完成加密;";
-function withVerification(auth, options, complete) {
+function withVerification(
+  auth: DashboardAuth,
+  options: VerificationOptions,
+  complete: Request["complete"],
+) {
   return fetchVerificationMethods(auth, ACCESS_TOKEN_SCOPE).then(
     function (data) {
       var methods = Array.isArray(data.methods) ? data.methods : [];

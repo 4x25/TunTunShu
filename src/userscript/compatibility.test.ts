@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { installUpstreamLogin } from "./upstream-login.js";
-import { scopedTokenCheck } from "./access-token.js";
+import { installUpstreamLogin } from "./upstream-login.ts";
+import { scopedTokenCheck } from "./access-token.ts";
 import { tokenFingerprint } from "./catalog.ts";
+import type { DashboardAuth } from "./types.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -14,20 +15,28 @@ it("advertises the version without applying the upstream session hooks on a norm
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
   installUpstreamLogin(null);
-  expect(globalThis.__TTS_UPSTREAM_LOGIN_SCRIPT__).toBe("3.0.0");
+  expect(Reflect.get(globalThis, "__TTS_UPSTREAM_LOGIN_SCRIPT__")).toBe(
+    "3.0.0",
+  );
   expect(globalThis.fetch).toBe(fetch);
   expect(fetch).not.toHaveBeenCalled();
 });
 
 it("reuses a scoped PAT only when every grant is present and it never expires", async () => {
-  const auth = { userId: "1", dashboardToken: "synthetic-session" };
+  const auth: DashboardAuth = {
+    mode: "modern",
+    userId: "1",
+    user: { id: 1 },
+    dashboardToken: "synthetic-session",
+    accessExpiresAt: 1234,
+  };
   const token = "nap_synthetic";
   const entry = {
     token_ref: tokenFingerprint(token),
     scopes: ["profile:read", "api_key:write"],
     expires_at: 0,
   };
-  const response = (item) =>
+  const response = (item: typeof entry) =>
     Response.json({ success: true, data: { items: [item] } });
   vi.stubGlobal(
     "fetch",

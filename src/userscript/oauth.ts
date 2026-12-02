@@ -1,5 +1,21 @@
-import { napiRequest } from "./auth.js";
-import { taggedError, responseMessage } from "./utils.js";
+import type { DashboardAuth, TokenGrant } from "./types.ts";
+
+interface OAuthStatus {
+  github_client_id?: string;
+  discord_client_id?: string;
+  oidc_authorization_endpoint?: string;
+  oidc_client_id?: string;
+  linuxdo_client_id?: string;
+  custom_oauth_providers?: {
+    slug: string;
+    authorization_endpoint: string;
+    client_id: string;
+    scopes?: string;
+  }[];
+}
+
+import { napiRequest } from "./auth.ts";
+import { taggedError, responseMessage } from "./utils.ts";
 
 // OAuth 弹窗的等待上限与轮询间隔(同时承担「用户关窗」检测)。
 var OAUTH_POPUP_DEADLINE_MS = 10 * 60 * 1000;
@@ -10,8 +26,10 @@ var OAUTH_POPUP_POLL_MS = 500;
 //         / active(免登中) / failed(免登失败)
 
 // ── OAuth 授权验证(无密码账号设置密码时使用)──────────────────────
-function fetchStatusData() {
-  return fetch("/api/status", {
+function fetchStatusData(): Promise<OAuthStatus> {
+  return fetch(location.origin + "/api/status", {
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
     credentials: "include",
     headers: {
       "Cache-Control": "no-store",
@@ -29,7 +47,11 @@ function fetchStatusData() {
 }
 
 // 与上游前端 buildOAuthAuthorizationUrl 保持一致。
-function buildOAuthAuthorizationUrl(provider, state, status) {
+function buildOAuthAuthorizationUrl(
+  provider: string,
+  state: string,
+  status: OAuthStatus,
+) {
   if (provider === "github" && status.github_client_id) {
     return (
       "https://github.com/login/oauth/authorize?client_id=" +
@@ -93,35 +115,43 @@ function buildOAuthAuthorizationUrl(provider, state, status) {
   }
   throw new Error("未找到可用的第三方登录方式");
 }
-function oauthAuthorize(auth, scope, context, provider) {
+function oauthAuthorize(
+  auth: DashboardAuth,
+  scope: string,
+  context: TokenGrant | null,
+  provider: string,
+) {
   return fetchStatusData().then(function (status) {
-    var payload = {
+    const payload: Record<string, unknown> = {
       provider: provider,
       intent: "verify",
       scope: scope,
     };
     if (context) payload.context = context;
-    return napiRequest("POST", "/api/oauth/state", auth, payload).then(
-      function (r) {
-        if (r.status === 401) {
-          throw taggedError("登录状态已失效,请刷新页面后重试", "not_logged_in");
-        }
-        var data = r.json && r.json.success === true ? r.json.data : null;
-        if (!data || typeof data.flow_token !== "string" || !data.flow_token) {
-          throw new Error(
-            responseMessage(r.json, "初始化 OAuth 授权失败(" + r.status + ")"),
-          );
-        }
-        var url =
-          typeof data.authorization_url === "string" && data.authorization_url
-            ? data.authorization_url
-            : buildOAuthAuthorizationUrl(provider, data.flow_token, status);
-        return {
-          state: data.flow_token,
-          url: url,
-        };
-      },
-    );
+    return napiRequest<{ flow_token: string; authorization_url?: string }>(
+      "POST",
+      "/api/oauth/state",
+      auth,
+      payload,
+    ).then(function (r) {
+      if (r.status === 401) {
+        throw taggedError("登录状态已失效,请刷新页面后重试", "not_logged_in");
+      }
+      var data = r.json && r.json.success === true ? r.json.data : null;
+      if (!data || typeof data.flow_token !== "string" || !data.flow_token) {
+        throw new Error(
+          responseMessage(r.json, "初始化 OAuth 授权失败(" + r.status + ")"),
+        );
+      }
+      var url =
+        typeof data.authorization_url === "string" && data.authorization_url
+          ? data.authorization_url
+          : buildOAuthAuthorizationUrl(provider, data.flow_token, status);
+      return {
+        state: data.flow_token,
+        url: url,
+      };
+    });
   });
 }
 
@@ -138,7 +168,13 @@ function openOAuthPopupWindow() {
     popup: popup,
   };
 }
-function waitForOAuthCallback(auth, popup, provider, state, url) {
+function waitForOAuthCallback(
+  auth: DashboardAuth,
+  popup: Window,
+  provider: string,
+  state: string,
+  url: string,
+): Promise<string> {
   if (popup.closed) {
     return Promise.reject(new Error("已取消 OAuth 授权"));
   }
@@ -162,15 +198,15 @@ function waitForOAuthCallback(auth, popup, provider, state, url) {
   try {
     popup.location.replace(url);
   } catch {}
-  return new Promise(function (resolve, reject) {
+  return new Promise<string>(function (resolve, reject) {
     var done = false;
-    var poll = null;
+    let poll: ReturnType<typeof setInterval> | undefined;
     var startedAt = Date.now();
     function cleanup() {
       window.removeEventListener("message", onMessage);
       clearInterval(poll);
     }
-    function finish(error, code) {
+    function finish(error: Error | null, code?: string) {
       if (done) return;
       done = true;
       cleanup();
@@ -191,9 +227,9 @@ function waitForOAuthCallback(auth, popup, provider, state, url) {
         popup.close();
       } catch {}
       if (error) reject(error);
-      else resolve(code);
+      else if (code) resolve(code);
     }
-    function onMessage(event) {
+    function onMessage(event: MessageEvent) {
       if (
         !event ||
         event.origin !== location.origin ||
@@ -249,7 +285,12 @@ function waitForOAuthCallback(auth, popup, provider, state, url) {
     }, OAUTH_POPUP_POLL_MS);
   });
 }
-function verifyOAuth(auth, scope, context, provider) {
+function verifyOAuth(
+  auth: DashboardAuth,
+  scope: string,
+  context: TokenGrant | null,
+  provider: string,
+) {
   var opened = openOAuthPopupWindow();
   if (opened.error) return Promise.reject(opened.error);
   var popup = opened.popup;
@@ -268,7 +309,7 @@ function verifyOAuth(auth, scope, context, provider) {
             encodeURIComponent(authorization.state) +
             "&code=" +
             encodeURIComponent(code);
-          return napiRequest(
+          return napiRequest<{ proof_token: string }>(
             "GET",
             "/api/oauth/" + encodeURIComponent(provider) + "?" + query,
             auth,

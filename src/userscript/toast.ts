@@ -1,4 +1,4 @@
-function toast(msg, ok) {
+function toast(msg: string, ok: boolean) {
   var t = document.createElement("div");
   t.textContent = msg;
   t.style.cssText =
