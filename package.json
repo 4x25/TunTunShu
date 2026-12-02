@@ -1,0 +1,46 @@
+{
+  "name": "hono-vite-react-template",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc -b",
+    "build": "npm run typecheck && npm run build:client && npm run build:server",
+    "build:client": "vite build --mode client",
+    "build:server": "vite build --mode server",
+    "start": "node dist/server/index.mjs",
+    "lint": "oxlint",
+    "preview": "npm run start"
+  },
+  "dependencies": {
+    "@gravity-ui/icons": "^2.22.0",
+    "@heroui/react": "^3.2.6",
+    "@heroui/styles": "^3.2.6",
+    "@hono/node-server": "^2.1.1",
+    "@lobehub/icons": "^5.18.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "ahooks": "^3.10.0",
+    "hono": "^4.13.8",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "react-router": "^8.4.0",
+    "tailwindcss": "^4.3.3"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.29.7",
+    "@hono/vite-dev-server": "^0.26.1",
+    "@rolldown/plugin-babel": "^0.2.3",
+    "@types/babel__core": "^7.20.5",
+    "@types/node": "^24.13.6",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.7",
+    "@vitejs/plugin-react": "^6.1.1",
+    "babel-plugin-react-compiler": "^1.0.0",
+    "less": "^4.9.1",
+    "oxlint": "^1.81.0",
+    "tsx": "^4.23.13",
+    "typescript": "~6.0.2",
+    "vite": "^8.3.0"
+  }
+}
