@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useInfiniteScroll } from "ahooks";
 import { api } from "../../lib/api";
 
@@ -43,6 +43,7 @@ export function usePage(
 ) {
   const [target, setTarget] = useState<HTMLDivElement | null>(null);
   const [error, setError] = useState("");
+  const scope = JSON.stringify([path, query, revision]);
   const page = useInfiniteScroll(
     async (previous) => {
       const params = new URLSearchParams(query);
@@ -64,16 +65,35 @@ export function usePage(
         list,
         pageIndex: result.pageIndex,
         totalCount: result.totalCount,
+        exhausted: !result.items.length,
+        scope,
       };
     },
     {
       target,
-      reloadDeps: [path, query, selected, revision],
-      isNoMore: (data) => !!data && data.pageIndex * 50 >= data.totalCount,
+      // Selection can guide pagination on load, but only the query determines the list.
+      reloadDeps: [scope],
+      isNoMore: (data) =>
+        !!data && (data.exhausted || data.pageIndex * 50 >= data.totalCount),
       onError: (cause) =>
         setError(cause instanceof Error ? cause.message : "加载失败"),
       onSuccess: () => setError(""),
     },
   );
+  const { data, loading, loadingMore, noMore, loadMore } = page;
+  useEffect(() => {
+    // History can restore a selection beyond the pages currently in memory.
+    if (
+      selected &&
+      data?.scope === scope &&
+      !loading &&
+      !loadingMore &&
+      !noMore &&
+      !error &&
+      !data.list.some((row) => row.id === selected)
+    ) {
+      loadMore();
+    }
+  }, [selected, scope, data, loading, loadingMore, noMore, error, loadMore]);
   return { ...page, setTarget, error };
 }

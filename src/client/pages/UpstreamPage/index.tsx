@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   AlertDialog,
   Button,
+  ButtonGroup,
   Chip,
+  type ChipProps,
   ComboBox,
   Dropdown,
   InputGroup,
@@ -17,9 +19,18 @@ import {
   Toast,
 } from "@heroui/react";
 import {
+  ArrowDownToLine,
   ArrowRotateRight,
-  Copy,
   ArrowUpRightFromSquare,
+  Calendar,
+  CalendarXmark,
+  CircleCheck,
+  Copy,
+  Ellipsis,
+  Magnifier,
+  Pencil,
+  TrashBin,
+  TriangleExclamation,
 } from "@gravity-ui/icons";
 import { Icon } from "@iconify/react";
 import { useDebounce } from "ahooks";
@@ -73,11 +84,26 @@ type Task = {
   done: boolean;
 };
 type Model = { id: string; name: string };
-const statuses: Record<string, string> = {
-  healthy: "正常",
-  unknown: "未知",
-  invalid: "失效",
-  down: "异常",
+type StatusChip = { label: string; color: ChipProps["color"] };
+const unknownStatus: StatusChip = { label: "未知", color: "default" };
+const statuses: Partial<Record<string, StatusChip>> = {
+  healthy: { label: "正常", color: "success" },
+  unknown: unknownStatus,
+  invalid: { label: "失效", color: "danger" },
+  down: { label: "异常", color: "danger" },
+};
+const keyStatuses: Partial<Record<number, StatusChip>> = {
+  1: { label: "启用", color: "success" },
+  2: { label: "停用", color: "default" },
+  3: { label: "已过期", color: "danger" },
+  4: { label: "额度耗尽", color: "warning" },
+};
+const checkinIcons = {
+  签到: Calendar,
+  已签到: CircleCheck,
+  未开放: CalendarXmark,
+  签到失败: TriangleExclamation,
+  需手动: TriangleExclamation,
 };
 const authErrors: Record<string, string> = {
   ACCESS_TOKEN_LEGACY_RETIRED: "旧令牌已废弃，请重新录入",
@@ -107,6 +133,61 @@ const send = <T,>(path: string, body?: unknown, method = "POST") =>
   });
 const message = (cause: unknown) =>
   cause instanceof Error ? cause.message : "操作失败";
+
+function RowAction({
+  label,
+  detail,
+  separator,
+  variant = "secondary",
+  disabled,
+  pending,
+  onPress,
+  children,
+}: {
+  label: string;
+  detail?: string;
+  separator?: boolean;
+  variant?: "secondary" | "danger";
+  disabled?: boolean;
+  pending?: boolean;
+  onPress?: () => void;
+  children: ReactNode;
+}) {
+  const button = (
+    <Button
+      size="sm"
+      isIconOnly
+      variant={variant}
+      aria-label={label}
+      isDisabled={disabled || pending}
+      onPress={onPress}
+    >
+      {separator && <ButtonGroup.Separator />}
+      {pending ? <Spinner size="sm" color="current" /> : children}
+    </Button>
+  );
+
+  return (
+    <Tooltip>
+      {disabled || pending ? (
+        <Tooltip.Trigger
+          role="group"
+          tabIndex={0}
+          aria-label={label}
+          className="inline-flex [&>.button]:rounded-none"
+        >
+          {button}
+        </Tooltip.Trigger>
+      ) : (
+        button
+      )}
+      <Tooltip.Content>
+        {label}
+        {detail && detail !== label ? <div>{detail}</div> : null}
+      </Tooltip.Content>
+    </Tooltip>
+  );
+}
 
 function Performance({ perf }: { perf: NonNullable<Row["perf"]> }) {
   const names: Record<string, string> = {
@@ -232,7 +313,7 @@ function ResourceColumn({
   }
 
   return (
-    <Surface className="flex min-h-96 min-w-0 flex-col border border-separator">
+    <Surface className="flex h-[calc(100dvh-11rem)] min-h-96 w-full min-w-0 shrink-0 snap-start flex-col border border-separator md:w-[calc((100%-0.75rem)/2)] xl:w-[calc((100%-2.25rem)/4)]">
       <div className="flex items-center justify-between gap-2 px-3 py-2">
         <h2 className="font-semibold">
           {column.title}{" "}
@@ -240,31 +321,33 @@ function ResourceColumn({
             {page.data?.totalCount ?? 0}
           </span>
         </h2>
-        <div className="flex gap-1">
-          {(isSite || isAccount) && (
+        {column.batch && (
+          <ButtonGroup size="sm" aria-label={`${column.title}管理操作`}>
             <Button
-              size="sm"
-              isDisabled={isAccount && !siteId}
-              onPress={() =>
-                edit({
-                  path: isSite ? "sites" : "accounts",
-                  siteId: siteId ?? undefined,
-                })
+              isDisabled={isKey || (isAccount && !siteId)}
+              onPress={
+                isKey
+                  ? undefined
+                  : () =>
+                      edit({
+                        path: isSite ? "sites" : "accounts",
+                        siteId: siteId ?? undefined,
+                      })
               }
             >
               新建
             </Button>
-          )}
-          {column.batch && (
             <Dropdown>
               <Button
                 size="sm"
-                variant="secondary"
+                variant="primary"
+                isIconOnly
                 aria-label={`${column.title}批量操作`}
               >
-                批量
+                <ButtonGroup.Separator />
+                <Ellipsis aria-hidden="true" />
               </Button>
-              <Dropdown.Popover>
+              <Dropdown.Popover placement="bottom end">
                 <Dropdown.Menu onAction={(item) => startBatch(String(item))}>
                   <Dropdown.Item id={column.batch}>
                     {column.batchLabel}
@@ -275,8 +358,8 @@ function ResourceColumn({
                 </Dropdown.Menu>
               </Dropdown.Popover>
             </Dropdown>
-          )}
-        </div>
+          </ButtonGroup>
+        )}
       </div>
       <div className="border-b border-separator px-3 pb-2">
         <SearchField
@@ -293,7 +376,7 @@ function ResourceColumn({
       </div>
       <div
         ref={page.setTarget}
-        className="min-h-0 flex-1 overflow-auto lg:max-h-[calc(100dvh-15rem)]"
+        className="min-h-0 flex-1 overflow-auto"
       >
         {page.loading && (
           <div className="p-4">
@@ -330,18 +413,20 @@ function ResourceColumn({
               row.quota_per_unit && row.quota_per_unit > 0
                 ? row.quota_per_unit
                 : 500000;
+            const CheckinIcon = checkinIcons[checkin];
             const endpoint =
               endpointTypes.find((type) => type === row.endpoint_type) ??
               "openai_chat";
             const state = isKey
-              ? (["未知", "启用", "停用", "已过期", "额度耗尽"][
-                  row.upstream_status ?? 0
-                ] ?? "未知")
-              : (statuses[row.status] ?? row.status);
+              ? (keyStatuses[row.upstream_status ?? 0] ?? unknownStatus)
+              : (statuses[row.status] ?? {
+                  label: row.status,
+                  color: "default",
+                });
             return (
               <article
                 key={row.id}
-                className={`grid gap-2 border-b border-separator px-3 py-3 ${selected === row.id ? "bg-default" : ""}`}
+                className={`relative grid gap-2 border-b border-separator px-3 py-3 ${selected === row.id ? "bg-default" : ""}`}
               >
                 <div className="flex min-w-0 items-center gap-2">
                   {column.selection ? (
@@ -349,7 +434,7 @@ function ResourceColumn({
                       type="button"
                       aria-pressed={row.id === selected}
                       onClick={() => pick(row.id)}
-                      className="min-w-0 flex-1 cursor-pointer break-all text-left text-sm font-medium hover:underline"
+                      className="min-w-0 flex-1 cursor-pointer break-all text-left text-sm font-medium after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent"
                     >
                       {row.name}
                     </button>
@@ -358,74 +443,26 @@ function ResourceColumn({
                       {row.name}
                     </h3>
                   )}
-                  <Chip size="sm" variant="soft">
-                    {state}
+                  <Chip size="sm" variant="soft" color={state.color}>
+                    {state.label}
                   </Chip>
-                  <Switch
-                    aria-label={`${row.name} 启停`}
-                    isSelected={row.enabled}
-                    isDisabled={!!pending}
-                    onChange={(enabled) =>
-                      void act(row, "启停", () =>
-                        send(url, { enabled }, "PATCH"),
-                      )
-                    }
-                  >
-                    <Switch.Control>
-                      <Switch.Thumb />
-                    </Switch.Control>
-                  </Switch>
-                </div>
-                {isSite && (
-                  <p className="break-all text-xs text-muted">{row.origin}</p>
-                )}
-                {isAccount && (
-                  <>
-                    <p className="text-xs text-muted">
-                      #{row.user_id} · 余 $
-                      {(Number(row.quota) / unit).toFixed(2)} · 已用 $
-                      {(Number(row.used_quota) / unit).toFixed(2)}
-                    </p>
-                    {row.auth_error && (
-                      <p className="text-xs text-danger">
-                        {authErrors[row.auth_error] ?? row.auth_error}
-                      </p>
-                    )}
-                  </>
-                )}
-                {isKey && (
-                  <div className="flex items-center gap-1 font-mono text-xs text-muted">
-                    {row.masked_key}
-                    <Tooltip>
-                      <Tooltip.Trigger>
-                        <Button
-                          size="sm"
-                          isIconOnly
-                          variant="ghost"
-                          aria-label="复制密钥"
-                          isDisabled={!!pending}
-                          onPress={() => {
-                            void act(
-                              row,
-                              "复制",
-                              async () => {
-                                const { key } = await api<{ key: string }>(
-                                  `${url}/secret`,
-                                );
-                                await navigator.clipboard.writeText(key);
-                                toast.success("已复制密钥");
-                              },
-                              false,
-                            );
-                          }}
-                        >
-                          <Copy />
-                        </Button>
-                      </Tooltip.Trigger>
-                      <Tooltip.Content>复制密钥</Tooltip.Content>
-                    </Tooltip>
+                  <div className="relative z-10 flex shrink-0">
+                    <Switch
+                      aria-label={`${row.name} 启停`}
+                      isSelected={row.enabled}
+                      isDisabled={!!pending}
+                      onChange={(enabled) =>
+                        void act(row, "启停", () =>
+                          send(url, { enabled }, "PATCH"),
+                        )
+                      }
+                    >
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                    </Switch>
                   </div>
-                )}
+                </div>
                 {isModel && (
                   <div className="grid gap-2">
                     <ComboBox
@@ -544,118 +581,165 @@ function ResourceColumn({
                   </div>
                 )}
                 {!isModel && (
-                  <div className="flex flex-wrap gap-1">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      isDisabled={!!pending || (isKey && !row.enabled)}
-                      onPress={() =>
-                        void act(row, "同步", async () => {
-                          const operation = isSite
-                            ? "health-check"
-                            : isAccount
-                              ? "sync"
-                              : "sync-models";
-                          const result = await send<{ ok: boolean }>(
-                            `${url}/${operation}`,
-                          );
-                          if (!result.ok) throw new Error("同步未全部成功");
-                          toast.success("操作完成");
-                        })
-                      }
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1 text-xs text-muted [overflow-wrap:anywhere]">
+                      {isSite && <p>{row.origin}</p>}
+                      {isAccount && (
+                        <>
+                          <p>
+                            #{row.user_id} · 余 $
+                            {(Number(row.quota) / unit).toFixed(2)} · 已用 $
+                            {(Number(row.used_quota) / unit).toFixed(2)}
+                          </p>
+                          {row.auth_error && (
+                            <p className="text-danger">
+                              {authErrors[row.auth_error] ?? row.auth_error}
+                            </p>
+                          )}
+                        </>
+                      )}
+                      {isKey && <p className="font-mono">{row.masked_key}</p>}
+                    </div>
+                    <ButtonGroup
+                      aria-label={`${row.name}操作`}
+                      className="relative z-10 shrink-0 [&>[data-slot=tooltip-trigger]:first-child>.button]:rounded-s-3xl [&>[data-slot=tooltip-trigger]:last-child>.button]:rounded-e-3xl"
                     >
-                      {pending === "同步"
-                        ? "处理中…"
-                        : isKey
-                          ? "拉取模型"
-                          : "检测"}
-                    </Button>
-                    {isAccount && (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          isDisabled={!!pending}
-                          onPress={() => {
-                            if (
-                              Reflect.get(
-                                window,
-                                "__TTS_UPSTREAM_LOGIN_SCRIPT__",
-                              ) !== scriptVersion
-                            ) {
-                              setLoginHelp(true);
-                              return;
+                      <RowAction
+                        label={isKey ? "拉取模型" : "检测"}
+                        detail={pending === "同步" ? "处理中…" : undefined}
+                        disabled={!!pending || (isKey && !row.enabled)}
+                        pending={pending === "同步"}
+                        onPress={() =>
+                          void act(row, "同步", async () => {
+                            const operation = isSite
+                              ? "health-check"
+                              : isAccount
+                                ? "sync"
+                                : "sync-models";
+                            const result = await send<{ ok: boolean }>(
+                              `${url}/${operation}`,
+                            );
+                            if (!result.ok) throw new Error("同步未全部成功");
+                            toast.success("操作完成");
+                          })
+                        }
+                      >
+                        {isKey ? (
+                          <ArrowDownToLine aria-hidden="true" />
+                        ) : (
+                          <Magnifier aria-hidden="true" />
+                        )}
+                      </RowAction>
+                      {isAccount && (
+                        <>
+                          <RowAction
+                            separator
+                            label="登录"
+                            disabled={!!pending}
+                            pending={pending === "登录"}
+                            onPress={() => {
+                              if (
+                                Reflect.get(
+                                  window,
+                                  "__TTS_UPSTREAM_LOGIN_SCRIPT__",
+                                ) !== scriptVersion
+                              ) {
+                                setLoginHelp(true);
+                                return;
+                              }
+                              void act(
+                                row,
+                                "登录",
+                                () => openUpstream(row),
+                                false,
+                              );
+                            }}
+                          >
+                            <ArrowUpRightFromSquare aria-hidden="true" />
+                          </RowAction>
+                          <RowAction
+                            separator
+                            label={
+                              checkin === "签到" ? checkin : `签到：${checkin}`
                             }
+                            detail={
+                              pending === "签到"
+                                ? "验证中…"
+                                : row.checked_today && row.checkin_date
+                                  ? `${row.checkin_date} ${row.checkin_quota ?? ""}`.trim()
+                                  : row.checkin_message
+                            }
+                            disabled={
+                              !!pending ||
+                              checkin === "未开放" ||
+                              checkin === "已签到"
+                            }
+                            pending={pending === "签到"}
+                            onPress={() =>
+                              void act(row, "签到", async () => {
+                                const result = await send<{
+                                  ok: boolean;
+                                  message: string;
+                                  skipped: boolean;
+                                }>(`${url}/checkin`);
+                                if (result.ok) toast.success(result.message);
+                                else if (result.skipped)
+                                  toast.info(result.message);
+                                else throw new Error(result.message);
+                              })
+                            }
+                          >
+                            <CheckinIcon aria-hidden="true" />
+                          </RowAction>
+                        </>
+                      )}
+                      {isKey && (
+                        <RowAction
+                          separator
+                          label="复制密钥"
+                          disabled={!!pending}
+                          pending={pending === "复制"}
+                          onPress={() =>
                             void act(
                               row,
-                              "登录",
-                              () => openUpstream(row),
+                              "复制",
+                              async () => {
+                                const { key } = await api<{ key: string }>(
+                                  `${url}/secret`,
+                                );
+                                await navigator.clipboard.writeText(key);
+                                toast.success("已复制密钥");
+                              },
                               false,
-                            );
-                          }}
-                        >
-                          登录 <ArrowUpRightFromSquare />
-                        </Button>
-                        <Tooltip>
-                          <Tooltip.Trigger>
-                            <span>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                isDisabled={
-                                  !!pending ||
-                                  checkin === "未开放" ||
-                                  checkin === "已签到"
-                                }
-                                onPress={() =>
-                                  void act(row, "签到", async () => {
-                                    const result = await send<{
-                                      ok: boolean;
-                                      message: string;
-                                      skipped: boolean;
-                                    }>(`${url}/checkin`);
-                                    if (result.ok)
-                                      toast.success(result.message);
-                                    else if (result.skipped)
-                                      toast.info(result.message);
-                                    else throw new Error(result.message);
-                                  })
-                                }
-                              >
-                                {pending === "签到" ? "验证中…" : checkin}
-                              </Button>
-                            </span>
-                          </Tooltip.Trigger>
-                          <Tooltip.Content>
-                            {row.checked_today && row.checkin_date
-                              ? `${row.checkin_date} ${row.checkin_quota ?? ""}`
-                              : row.checkin_message || checkin}
-                          </Tooltip.Content>
-                        </Tooltip>
-                      </>
-                    )}
-                    {(isSite || isAccount) && (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          isDisabled={!!pending}
-                          onPress={() =>
-                            edit({ path: isSite ? "sites" : "accounts", row })
+                            )
                           }
                         >
-                          编辑
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          isDisabled={!!pending}
-                          onPress={() => setRemove(row)}
-                        >
-                          删除
-                        </Button>
-                      </>
-                    )}
+                          <Copy aria-hidden="true" />
+                        </RowAction>
+                      )}
+                      <RowAction
+                        separator
+                        label="编辑"
+                        disabled={isKey || !!pending}
+                        onPress={
+                          isKey
+                            ? undefined
+                            : () =>
+                                edit({ path: isSite ? "sites" : "accounts", row })
+                        }
+                      >
+                        <Pencil aria-hidden="true" />
+                      </RowAction>
+                      <RowAction
+                        separator
+                        label="删除"
+                        variant="danger"
+                        disabled={isKey || !!pending}
+                        onPress={isKey ? undefined : () => setRemove(row)}
+                      >
+                        <TrashBin aria-hidden="true" />
+                      </RowAction>
+                    </ButtonGroup>
                   </div>
                 )}
               </article>
@@ -854,7 +938,10 @@ export default function UpstreamPage() {
             : "正在启动任务…"}
         </p>
       )}
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-[repeat(4,minmax(0,1fr))]">
+      <div
+        aria-label="上游资源面板，可左右滑动"
+        className="flex w-full min-w-0 snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain pb-3 [scrollbar-width:thin]"
+      >
         {columns.map((column, index) => {
           const filters = new URLSearchParams();
           keywords.split("\n").forEach((value, i) => {
