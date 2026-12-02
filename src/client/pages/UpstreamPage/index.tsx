@@ -747,11 +747,23 @@ function ResourceColumn({
 export default function UpstreamPage() {
   const [search, setSearch] = useSearchParams();
   const [revision, setRevision] = useState(0);
-  const [edit, setEdit] = useState<Edit | null>(null);
+  const [resourceDialog, setResourceDialog] = useState<{
+    edit: Edit;
+    isOpen: boolean;
+    key: number;
+  } | null>(null);
   const [models, setModels] = useState<Model[]>([]);
   const [taskId, setTaskId] = useState("");
   const [task, setTask] = useState<Task | null>(null);
   const refresh = () => setRevision((current) => current + 1);
+  const openResourceDialog = (edit: Edit) =>
+    setResourceDialog((current) => ({
+      edit,
+      isOpen: true,
+      key: (current?.key ?? 0) + 1,
+    }));
+  const closeResourceDialog = () =>
+    setResourceDialog((current) => current && { ...current, isOpen: false });
   const keywords = useDebounce(
     columns
       .map((column) => search.get(column.keyword)?.trim() ?? "")
@@ -858,7 +870,7 @@ export default function UpstreamPage() {
               revision={revision}
               refresh={refresh}
               models={models}
-              edit={setEdit}
+              edit={openResourceDialog}
               siteId={siteId}
               startBatch={(kind) => void batch(kind)}
               selected={column.selection ? search.get(column.selection) : null}
@@ -890,11 +902,14 @@ export default function UpstreamPage() {
           );
         })}
       </div>
-      {edit && (
+      {resourceDialog && (
         <ResourceDialog
-          edit={edit}
-          close={() => setEdit(null)}
+          key={resourceDialog.key}
+          edit={resourceDialog.edit}
+          isOpen={resourceDialog.isOpen}
+          close={closeResourceDialog}
           saved={(id) => {
+            const { edit } = resourceDialog;
             if (!edit.row && edit.path !== "models")
               setSearch((previous) => {
                 const next = new URLSearchParams(previous);
@@ -905,7 +920,7 @@ export default function UpstreamPage() {
                 } else next.set("account", id);
                 return next;
               });
-            setEdit(null);
+            closeResourceDialog();
             refresh();
             toast.success("已保存");
           }}

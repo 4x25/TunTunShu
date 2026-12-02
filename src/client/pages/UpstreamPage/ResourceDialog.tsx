@@ -12,10 +12,12 @@ export type Edit = {
 
 export function ResourceDialog({
   edit,
+  isOpen,
   close,
   saved,
 }: {
   edit: Edit;
+  isOpen: boolean;
   close: () => void;
   saved: (id: string) => void;
 }) {
@@ -91,11 +93,12 @@ export function ResourceDialog({
   return (
     <Modal>
       <Modal.Backdrop
-        isOpen
+        isOpen={isOpen}
         onOpenChange={(open) => {
           if (!open && !busy) close();
         }}
         isDismissable={!busy}
+        isKeyboardDismissDisabled={busy}
       >
         <Modal.Container>
           <Modal.Dialog className="max-w-md">
@@ -115,14 +118,18 @@ export function ResourceDialog({
                 {edit.path === "sites" && (
                   <TextField isRequired value={origin} onChange={setOrigin}>
                     <Label>Origin</Label>
-                    <Input type="url" placeholder="https://example.com" />
+                    <Input
+                      variant="secondary"
+                      type="url"
+                      placeholder="https://example.com"
+                    />
                   </TextField>
                 )}
                 {edit.path === "accounts" && (
                   <>
                     <TextField isRequired value={userId} onChange={setUserId}>
                       <Label>用户 ID</Label>
-                      <Input inputMode="numeric" />
+                      <Input variant="secondary" inputMode="numeric" />
                     </TextField>
                     <TextField
                       isRequired={!edit.row}
@@ -131,6 +138,7 @@ export function ResourceDialog({
                     >
                       <Label>访问令牌</Label>
                       <Input
+                        variant="secondary"
                         type="password"
                         placeholder={edit.row ? "留空保留现有令牌" : undefined}
                         autoComplete="off"
@@ -144,7 +152,7 @@ export function ResourceDialog({
                   onChange={setName}
                 >
                   <Label>名称</Label>
-                  <Input />
+                  <Input variant="secondary" />
                 </TextField>
                 {edit.path !== "models" && (
                   <Button
@@ -159,7 +167,7 @@ export function ResourceDialog({
                 {edit.path === "sites" && (
                   <TextField value={remark} onChange={setRemark}>
                     <Label>备注</Label>
-                    <Input />
+                    <Input variant="secondary" />
                   </TextField>
                 )}
                 {error && (
