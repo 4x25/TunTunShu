@@ -3,8 +3,10 @@ import devServer from "@hono/vite-dev-server";
 import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
+import { userscriptConfig } from "./src/server/buildUserscript.ts";
 
 export default defineConfig(({ mode }) => {
+  if (mode === "userscript") return { build: userscriptConfig() };
   if (mode === "server") {
     return {
       ssr: { noExternal: true },
@@ -31,7 +33,10 @@ export default defineConfig(({ mode }) => {
       devServer({
         entry: "src/server/dev.ts",
         // Vite owns source modules, internal endpoints and public assets.
-        exclude: [/^\/(?:src\/|@|node_modules\/)/, /^\/(?!api(?:\/|$))[^?]*\.[^/?]+(?:\?.*)?$/],
+        exclude: [
+          /^\/(?:src\/|@|node_modules\/)/,
+          /^\/(?!api(?:\/|$)|tuntunshu\.user\.js(?:\?|$))[^?]*\.[^/?]+(?:\?.*)?$/,
+        ],
       }),
     ],
     build: {

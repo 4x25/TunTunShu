@@ -12,7 +12,7 @@ export function document({ script, styles }: ClientAssets) {
       <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>LLM Gallery</title>
+        <title>囤囤鼠 · 上游管理</title>
         ${styles.map((href) => html`<link rel="stylesheet" href="${href}" />`)}
       </head>
       <body>

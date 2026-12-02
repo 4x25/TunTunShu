@@ -1,0 +1,876 @@
+import { useEffect, useState } from "react";
+import {
+  AlertDialog,
+  Button,
+  Chip,
+  ComboBox,
+  Dropdown,
+  Input,
+  ListBox,
+  Modal,
+  SearchField,
+  Select,
+  Spinner,
+  Surface,
+  Switch,
+  Tooltip,
+  toast,
+  Toast,
+} from "@heroui/react";
+import {
+  ArrowRotateRight,
+  Copy,
+  ArrowUpRightFromSquare,
+} from "@gravity-ui/icons";
+import { Claude, Gemini, OpenAI } from "@lobehub/icons";
+import { useDebounce } from "ahooks";
+import { useSearchParams } from "react-router";
+import { scriptVersion } from "../../../shared/script";
+import { api, tokenKey } from "../../lib/api";
+import { ResourceDialog, type Edit } from "./ResourceDialog";
+import { usePage, type Row } from "./usePage";
+
+const columns = [
+  {
+    path: "sites",
+    title: "站点",
+    selection: "site",
+    keyword: "siteQ",
+    batch: "site-check",
+    batchLabel: "批量检测站点",
+  },
+  {
+    path: "accounts",
+    title: "账号",
+    selection: "account",
+    keyword: "accountQ",
+    batch: "account-sync",
+    batchLabel: "批量检测账号",
+  },
+  {
+    path: "api-keys",
+    title: "API Key",
+    selection: "key",
+    keyword: "apiKeyQ",
+    batch: "key-model-sync",
+    batchLabel: "批量拉取模型",
+  },
+  {
+    path: "upstream-models",
+    title: "上游模型",
+    selection: null,
+    keyword: "modelQ",
+    batch: null,
+    batchLabel: null,
+  },
+] as const;
+type Column = (typeof columns)[number];
+type Task = {
+  total: number;
+  success: number;
+  failed: number;
+  skipped: number;
+  done: boolean;
+};
+type Model = { id: string; name: string };
+const statuses: Record<string, string> = {
+  healthy: "正常",
+  unknown: "未知",
+  invalid: "失效",
+  down: "异常",
+};
+const authErrors: Record<string, string> = {
+  ACCESS_TOKEN_LEGACY_RETIRED: "旧令牌已废弃，请重新录入",
+  ACCESS_TOKEN_EXPIRED: "令牌已过期",
+  ACCESS_TOKEN_SCOPE_DENIED: "访问令牌缺少权限",
+  AUTH_UNAUTHORIZED: "访问令牌无效",
+  token_invalid: "访问令牌无效",
+  network: "上游连接超时",
+};
+const endpoints = {
+  openai_chat: "OpenAI Chat",
+  openai_responses: "OpenAI Responses",
+  claude_messages: "Claude Messages",
+  gemini_generate: "Gemini Generate",
+};
+const endpointIcons = {
+  openai_chat: OpenAI,
+  openai_responses: OpenAI,
+  claude_messages: Claude,
+  gemini_generate: Gemini,
+};
+const send = <T,>(path: string, body?: unknown, method = "POST") =>
+  api<T>(path, {
+    method,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+const message = (cause: unknown) =>
+  cause instanceof Error ? cause.message : "操作失败";
+
+function Performance({ perf }: { perf: NonNullable<Row["perf"]> }) {
+  const names: Record<string, string> = {
+    no_data: "近期无流量",
+    unsupported: "站点未提供性能接口",
+    unauthorized: "性能数据未授权",
+    pending: "性能数据待同步",
+    error: "性能数据获取失败",
+  };
+  const text = perf.summary
+    ? `成功率 ${perf.summary.success_rate}% · 延迟 ${perf.summary.avg_latency_ms} ms · 吞吐 ${perf.summary.avg_tps} t/s`
+    : names[perf.state];
+  return (
+    <Tooltip>
+      <Tooltip.Trigger
+        aria-label={text}
+        className="inline-flex h-4 items-end gap-1"
+      >
+        {perf.slots.map((rate, index) => (
+          <span
+            key={index}
+            className={`h-3 w-1.5 rounded-sm ${rate === null ? "bg-default" : rate >= 90 ? "bg-success" : rate >= 70 ? "bg-warning" : "bg-danger"}`}
+          />
+        ))}
+      </Tooltip.Trigger>
+      <Tooltip.Content>{text}</Tooltip.Content>
+    </Tooltip>
+  );
+}
+
+function installScript() {
+  const key = localStorage.getItem(tokenKey);
+  if (key)
+    window.open(
+      `/tuntunshu.user.js?${new URLSearchParams({ key })}`,
+      "_blank",
+      "noopener,noreferrer",
+    );
+}
+
+async function openUpstream(row: Row) {
+  const tab = window.open("about:blank", "_blank");
+  if (!tab) throw new Error("浏览器拦截了新标签页");
+  tab.opener = null;
+  try {
+    const auth = await api<{
+      origin: string;
+      user_id: string;
+      access_token: string;
+    }>(`/accounts/${row.id}/credentials`);
+    const origin = new URL(auth.origin);
+    if (
+      !["http:", "https:"].includes(origin.protocol) ||
+      origin.href !== `${origin.origin}/`
+    )
+      throw new Error("站点 Origin 无效");
+    const query = new URLSearchParams({
+      userId: auth.user_id,
+      accessToken: auth.access_token,
+    });
+    tab.location.replace(`${origin.origin}/#__tts_upstream_login__?${query}`);
+  } catch (error) {
+    tab.close();
+    throw error;
+  }
+}
+
+function ResourceColumn({
+  column,
+  filters,
+  selected,
+  keyword,
+  search,
+  pick,
+  revision,
+  refresh,
+  edit,
+  models,
+  startBatch,
+  siteId,
+}: {
+  column: Column;
+  filters: string;
+  selected: string | null;
+  keyword: string;
+  search: (value: string) => void;
+  pick: (id: string) => void;
+  revision: number;
+  refresh: () => void;
+  edit: (edit: Edit) => void;
+  models: Model[];
+  startBatch: (kind: string) => void;
+  siteId: string | null;
+}) {
+  const page = usePage(column.path, filters, selected, revision);
+  const [busy, setBusy] = useState<Record<string, string>>({});
+  const [remove, setRemove] = useState<Row | null>(null);
+  const [loginHelp, setLoginHelp] = useState(false);
+  const isSite = column.path === "sites";
+  const isAccount = column.path === "accounts";
+  const isKey = column.path === "api-keys";
+  const isModel = column.path === "upstream-models";
+
+  async function act(
+    row: Row,
+    label: string,
+    operation: () => Promise<unknown>,
+    reload = true,
+  ) {
+    setBusy((state) => ({ ...state, [row.id]: label }));
+    try {
+      await operation();
+    } catch (cause) {
+      toast.danger(message(cause));
+    } finally {
+      setBusy((state) => {
+        const next = { ...state };
+        delete next[row.id];
+        return next;
+      });
+      if (reload) refresh();
+    }
+  }
+
+  return (
+    <Surface className="flex min-h-96 min-w-0 flex-col border border-separator">
+      <div className="flex items-center justify-between gap-2 px-3 py-2">
+        <h2 className="font-semibold">
+          {column.title}{" "}
+          <span className="text-xs font-normal text-muted">
+            {page.data?.totalCount ?? 0}
+          </span>
+        </h2>
+        <div className="flex gap-1">
+          {(isSite || isAccount) && (
+            <Button
+              size="sm"
+              isDisabled={isAccount && !siteId}
+              onPress={() =>
+                edit({
+                  path: isSite ? "sites" : "accounts",
+                  siteId: siteId ?? undefined,
+                })
+              }
+            >
+              新建
+            </Button>
+          )}
+          {column.batch && (
+            <Dropdown>
+              <Button
+                size="sm"
+                variant="secondary"
+                aria-label={`${column.title}批量操作`}
+              >
+                批量
+              </Button>
+              <Dropdown.Popover>
+                <Dropdown.Menu onAction={(item) => startBatch(String(item))}>
+                  <Dropdown.Item id={column.batch}>
+                    {column.batchLabel}
+                  </Dropdown.Item>
+                  {isAccount && (
+                    <Dropdown.Item id="account-checkin">批量签到</Dropdown.Item>
+                  )}
+                </Dropdown.Menu>
+              </Dropdown.Popover>
+            </Dropdown>
+          )}
+        </div>
+      </div>
+      <div className="border-b border-separator px-3 pb-2">
+        <SearchField
+          aria-label={`搜索${column.title}`}
+          value={keyword}
+          onChange={search}
+        >
+          <SearchField.Group>
+            <SearchField.SearchIcon />
+            <SearchField.Input placeholder={`搜索${column.title}`} />
+            <SearchField.ClearButton />
+          </SearchField.Group>
+        </SearchField>
+      </div>
+      <div
+        ref={page.setTarget}
+        className="min-h-0 flex-1 overflow-auto lg:max-h-[calc(100dvh-15rem)]"
+      >
+        {page.loading && (
+          <div className="p-4">
+            <Spinner size="sm" />
+          </div>
+        )}
+        {!page.loading && page.error && (
+          <div className="p-3 text-sm text-danger">
+            {page.error}{" "}
+            <Button size="sm" variant="ghost" onPress={page.reload}>
+              重试
+            </Button>
+          </div>
+        )}
+        {!page.loading && !page.error && !page.data?.list.length && (
+          <p className="p-4 text-sm text-muted">暂无{column.title}</p>
+        )}
+        {!page.loading &&
+          page.data?.list.map((row) => {
+            const url = `/${column.path}/${row.id}`;
+            const pending = busy[row.id];
+            const checkin =
+              row.site_checkin_enabled === false ||
+              row.checkin_status === "disabled"
+                ? "未开放"
+                : row.checked_today
+                  ? "已签到"
+                  : row.checkin_status === "manual_required"
+                    ? "需手动"
+                    : row.checkin_status === "failed"
+                      ? "签到失败"
+                      : "签到";
+            const unit =
+              row.quota_per_unit && row.quota_per_unit > 0
+                ? row.quota_per_unit
+                : 500000;
+            const state = isKey
+              ? (["未知", "启用", "停用", "已过期", "额度耗尽"][
+                  row.upstream_status ?? 0
+                ] ?? "未知")
+              : (statuses[row.status] ?? row.status);
+            return (
+              <article
+                key={row.id}
+                className={`grid gap-2 border-b border-separator px-3 py-3 ${selected === row.id ? "bg-default" : ""}`}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  {column.selection ? (
+                    <button
+                      type="button"
+                      aria-pressed={row.id === selected}
+                      onClick={() => pick(row.id)}
+                      className="min-w-0 flex-1 cursor-pointer break-all text-left text-sm font-medium hover:underline"
+                    >
+                      {row.name}
+                    </button>
+                  ) : (
+                    <h3 className="min-w-0 flex-1 break-all text-sm font-medium">
+                      {row.name}
+                    </h3>
+                  )}
+                  <Chip size="sm" variant="soft">
+                    {state}
+                  </Chip>
+                  <Switch
+                    aria-label={`${row.name} 启停`}
+                    isSelected={row.enabled}
+                    isDisabled={!!pending}
+                    onChange={(enabled) =>
+                      void act(row, "启停", () =>
+                        send(url, { enabled }, "PATCH"),
+                      )
+                    }
+                  >
+                    <Switch.Control>
+                      <Switch.Thumb />
+                    </Switch.Control>
+                  </Switch>
+                </div>
+                {isSite && (
+                  <p className="break-all text-xs text-muted">{row.origin}</p>
+                )}
+                {isAccount && (
+                  <>
+                    <p className="text-xs text-muted">
+                      #{row.user_id} · 余 $
+                      {(Number(row.quota) / unit).toFixed(2)} · 已用 $
+                      {(Number(row.used_quota) / unit).toFixed(2)}
+                    </p>
+                    {row.auth_error && (
+                      <p className="text-xs text-danger">
+                        {authErrors[row.auth_error] ?? row.auth_error}
+                      </p>
+                    )}
+                  </>
+                )}
+                {isKey && (
+                  <div className="flex items-center gap-1 font-mono text-xs text-muted">
+                    {row.masked_key}
+                    <Tooltip>
+                      <Tooltip.Trigger>
+                        <Button
+                          size="sm"
+                          isIconOnly
+                          variant="ghost"
+                          aria-label="复制密钥"
+                          isDisabled={!!pending}
+                          onPress={() => {
+                            void act(
+                              row,
+                              "复制",
+                              async () => {
+                                const { key } = await api<{ key: string }>(
+                                  `${url}/secret`,
+                                );
+                                await navigator.clipboard.writeText(key);
+                                toast.success("已复制密钥");
+                              },
+                              false,
+                            );
+                          }}
+                        >
+                          <Copy />
+                        </Button>
+                      </Tooltip.Trigger>
+                      <Tooltip.Content>复制密钥</Tooltip.Content>
+                    </Tooltip>
+                  </div>
+                )}
+                {isModel && (
+                  <div className="grid gap-2">
+                    <Select
+                      aria-label="端点类型"
+                      value={row.endpoint_type ?? "openai_chat"}
+                      isDisabled={!!pending}
+                      onChange={(value) => {
+                        if (value)
+                          void act(row, "切换端点", () =>
+                            send(url, { endpointType: value }, "PATCH"),
+                          );
+                      }}
+                    >
+                      <Select.Trigger>
+                        <Select.Value />
+                        <Select.Indicator />
+                      </Select.Trigger>
+                      <Select.Popover>
+                        <ListBox>
+                          {(
+                            Object.keys(endpoints) as Array<
+                              keyof typeof endpoints
+                            >
+                          ).map((id) => {
+                            const Icon = endpointIcons[id];
+                            return (
+                              <ListBox.Item
+                                key={id}
+                                id={id}
+                                textValue={endpoints[id]}
+                              >
+                                <Icon size={16} aria-hidden="true" />
+                                {endpoints[id]}
+                              </ListBox.Item>
+                            );
+                          })}
+                        </ListBox>
+                      </Select.Popover>
+                    </Select>
+                    <ComboBox
+                      key={`${row.id}/${row.model_id ?? ""}`}
+                      aria-label="统一模型映射"
+                      defaultSelectedKey={row.model_id ?? undefined}
+                      isDisabled={!!pending}
+                      onSelectionChange={(value) => {
+                        if (value === "create")
+                          edit({ path: "models", modelTarget: row.id });
+                        else if (value)
+                          void act(row, "映射", () =>
+                            send(
+                              url,
+                              { modelId: value === "clear" ? null : value },
+                              "PATCH",
+                            ),
+                          );
+                      }}
+                    >
+                      <ComboBox.InputGroup>
+                        <Input placeholder="未映射" />
+                        <ComboBox.Trigger />
+                      </ComboBox.InputGroup>
+                      <ComboBox.Popover>
+                        <ListBox>
+                          <ListBox.Item id="clear">解除映射</ListBox.Item>
+                          <ListBox.Item id="create">新增统一模型</ListBox.Item>
+                          {models.map((model) => (
+                            <ListBox.Item
+                              key={model.id}
+                              id={model.id}
+                              textValue={model.name}
+                            >
+                              {model.name}
+                            </ListBox.Item>
+                          ))}
+                        </ListBox>
+                      </ComboBox.Popover>
+                    </ComboBox>
+                    {row.perf && <Performance perf={row.perf} />}
+                  </div>
+                )}
+                {!isModel && (
+                  <div className="flex flex-wrap gap-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      isDisabled={!!pending || (isKey && !row.enabled)}
+                      onPress={() =>
+                        void act(row, "同步", async () => {
+                          const operation = isSite
+                            ? "health-check"
+                            : isAccount
+                              ? "sync"
+                              : "sync-models";
+                          const result = await send<{ ok: boolean }>(
+                            `${url}/${operation}`,
+                          );
+                          if (!result.ok) throw new Error("同步未全部成功");
+                          toast.success("操作完成");
+                        })
+                      }
+                    >
+                      {pending === "同步"
+                        ? "处理中…"
+                        : isKey
+                          ? "拉取模型"
+                          : "检测"}
+                    </Button>
+                    {isAccount && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          isDisabled={!!pending}
+                          onPress={() => {
+                            if (
+                              Reflect.get(
+                                window,
+                                "__TTS_UPSTREAM_LOGIN_SCRIPT__",
+                              ) !== scriptVersion
+                            ) {
+                              setLoginHelp(true);
+                              return;
+                            }
+                            void act(
+                              row,
+                              "登录",
+                              () => openUpstream(row),
+                              false,
+                            );
+                          }}
+                        >
+                          登录 <ArrowUpRightFromSquare />
+                        </Button>
+                        <Tooltip>
+                          <Tooltip.Trigger>
+                            <span>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                isDisabled={
+                                  !!pending ||
+                                  checkin === "未开放" ||
+                                  checkin === "已签到"
+                                }
+                                onPress={() =>
+                                  void act(row, "签到", async () => {
+                                    const result = await send<{
+                                      ok: boolean;
+                                      message: string;
+                                      skipped: boolean;
+                                    }>(`${url}/checkin`);
+                                    if (result.ok)
+                                      toast.success(result.message);
+                                    else if (result.skipped)
+                                      toast.info(result.message);
+                                    else throw new Error(result.message);
+                                  })
+                                }
+                              >
+                                {pending === "签到" ? "验证中…" : checkin}
+                              </Button>
+                            </span>
+                          </Tooltip.Trigger>
+                          <Tooltip.Content>
+                            {row.checked_today && row.checkin_date
+                              ? `${row.checkin_date} ${row.checkin_quota ?? ""}`
+                              : row.checkin_message || checkin}
+                          </Tooltip.Content>
+                        </Tooltip>
+                      </>
+                    )}
+                    {(isSite || isAccount) && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          isDisabled={!!pending}
+                          onPress={() =>
+                            edit({ path: isSite ? "sites" : "accounts", row })
+                          }
+                        >
+                          编辑
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          isDisabled={!!pending}
+                          onPress={() => setRemove(row)}
+                        >
+                          删除
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        {!page.noMore && !!page.data?.list.length && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="m-2"
+            isDisabled={page.loadingMore}
+            onPress={page.loadMore}
+          >
+            {page.loadingMore ? "加载中…" : "加载更多"}
+          </Button>
+        )}
+      </div>
+      {loginHelp && (
+        <Modal>
+          <Modal.Backdrop isOpen onOpenChange={setLoginHelp}>
+            <Modal.Container>
+              <Modal.Dialog>
+                <Modal.Header>
+                  <Modal.Heading>安装囤囤鼠脚本</Modal.Heading>
+                </Modal.Header>
+                <Modal.Body>
+                  <ol className="list-decimal space-y-2 pl-5">
+                    <li>在脚本管理扩展中安装 {scriptVersion}。</li>
+                    <li>返回并刷新上游管理页面。</li>
+                    <li>再次点击账号的「登录」。</li>
+                  </ol>
+                </Modal.Body>
+                <Modal.Footer>
+                  <Button variant="ghost" onPress={() => setLoginHelp(false)}>
+                    关闭
+                  </Button>
+                  <Button onPress={installScript}>打开安装链接</Button>
+                </Modal.Footer>
+              </Modal.Dialog>
+            </Modal.Container>
+          </Modal.Backdrop>
+        </Modal>
+      )}
+      {remove && (
+        <AlertDialog>
+          <AlertDialog.Backdrop
+            isOpen
+            onOpenChange={(open) => {
+              if (!open) setRemove(null);
+            }}
+          >
+            <AlertDialog.Container>
+              <AlertDialog.Dialog>
+                <AlertDialog.Header>
+                  <AlertDialog.Heading>
+                    删除 {remove.name}？
+                  </AlertDialog.Heading>
+                </AlertDialog.Header>
+                <AlertDialog.Body>此操作也会删除其下属资源。</AlertDialog.Body>
+                <AlertDialog.Footer>
+                  <Button variant="ghost" slot="close">
+                    取消
+                  </Button>
+                  <Button
+                    variant="danger"
+                    slot="close"
+                    onPress={() => {
+                      void act(remove, "删除", async () => {
+                        await send(
+                          `/${column.path}/${remove.id}`,
+                          undefined,
+                          "DELETE",
+                        );
+                        if (selected === remove.id) pick(remove.id);
+                      });
+                    }}
+                  >
+                    删除
+                  </Button>
+                </AlertDialog.Footer>
+              </AlertDialog.Dialog>
+            </AlertDialog.Container>
+          </AlertDialog.Backdrop>
+        </AlertDialog>
+      )}
+    </Surface>
+  );
+}
+
+export default function UpstreamPage() {
+  const [search, setSearch] = useSearchParams();
+  const [revision, setRevision] = useState(0);
+  const [edit, setEdit] = useState<Edit | null>(null);
+  const [models, setModels] = useState<Model[]>([]);
+  const [taskId, setTaskId] = useState("");
+  const [task, setTask] = useState<Task | null>(null);
+  const refresh = () => setRevision((current) => current + 1);
+  const keywords = useDebounce(
+    columns
+      .map((column) => search.get(column.keyword)?.trim() ?? "")
+      .join("\n"),
+    { wait: 250 },
+  );
+  const siteId = search.get("site"),
+    accountId = search.get("account"),
+    keyId = search.get("key");
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<Model[]>("/models", { signal: controller.signal })
+      .then(setModels)
+      .catch((cause) => {
+        if (!controller.signal.aborted) toast.danger(message(cause));
+      });
+    return () => controller.abort();
+  }, [revision]);
+  useEffect(() => {
+    if (!taskId) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const data = await api<Task>(`/tasks/${taskId}`, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        setTask(data);
+        if (data.done) {
+          setTaskId("");
+          refresh();
+        } else timer = setTimeout(() => void poll(), 900);
+      } catch (cause) {
+        if (!controller.signal.aborted) {
+          toast.danger(message(cause));
+          setTaskId("");
+        }
+      }
+    }
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [taskId]);
+
+  async function batch(kind: string) {
+    if (taskId) {
+      toast.info("已有任务正在运行");
+      return;
+    }
+    try {
+      const data = await send<{ taskId: string }>(`/tasks/${kind}`);
+      setTask(null);
+      setTaskId(data.taskId);
+    } catch (cause) {
+      toast.danger(message(cause));
+    }
+  }
+
+  return (
+    <>
+      <Toast.Provider />
+      <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl font-semibold">上游管理</h1>
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="ghost" onPress={refresh}>
+            <ArrowRotateRight /> 刷新
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => setSearch({}, { replace: true })}
+          >
+            清除筛选
+          </Button>
+          <Button size="sm" variant="ghost" onPress={installScript}>
+            囤囤鼠脚本
+          </Button>
+        </div>
+      </header>
+      {(taskId || task) && (
+        <p role="status" className="mb-3 text-sm">
+          {task
+            ? `${task.done ? "任务完成" : "任务运行中"} · 共 ${task.total} · 成功 ${task.success} · 失败 ${task.failed} · 跳过 ${task.skipped}`
+            : "正在启动任务…"}
+        </p>
+      )}
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-[repeat(4,minmax(0,1fr))]">
+        {columns.map((column, index) => {
+          const filters = new URLSearchParams();
+          keywords.split("\n").forEach((value, i) => {
+            if (value) filters.set(columns[i].keyword, value);
+          });
+          if (index > 0 && siteId) filters.set("siteId", siteId);
+          if (index > 1 && accountId) filters.set("accountId", accountId);
+          if (index > 2 && keyId) filters.set("apiKeyId", keyId);
+          return (
+            <ResourceColumn
+              key={column.path}
+              column={column}
+              filters={filters.toString()}
+              revision={revision}
+              refresh={refresh}
+              models={models}
+              edit={setEdit}
+              siteId={siteId}
+              startBatch={(kind) => void batch(kind)}
+              selected={column.selection ? search.get(column.selection) : null}
+              keyword={search.get(column.keyword) ?? ""}
+              search={(value) =>
+                setSearch(
+                  (previous) => {
+                    const next = new URLSearchParams(previous);
+                    if (value) next.set(column.keyword, value);
+                    else next.delete(column.keyword);
+                    return next;
+                  },
+                  { replace: true },
+                )
+              }
+              pick={(id) =>
+                setSearch((previous) => {
+                  const next = new URLSearchParams(previous);
+                  if (!column.selection) return next;
+                  if (next.get(column.selection) === id)
+                    next.delete(column.selection);
+                  else next.set(column.selection, id);
+                  for (const lower of columns.slice(index + 1))
+                    if (lower.selection) next.delete(lower.selection);
+                  return next;
+                })
+              }
+            />
+          );
+        })}
+      </div>
+      {edit && (
+        <ResourceDialog
+          edit={edit}
+          close={() => setEdit(null)}
+          saved={(id) => {
+            if (!edit.row && edit.path !== "models")
+              setSearch((previous) => {
+                const next = new URLSearchParams(previous);
+                next.delete("key");
+                if (edit.path === "sites") {
+                  next.set("site", id);
+                  next.delete("account");
+                } else next.set("account", id);
+                return next;
+              });
+            setEdit(null);
+            refresh();
+            toast.success("已保存");
+          }}
+        />
+      )}
+    </>
+  );
+}

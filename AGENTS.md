@@ -1,0 +1,11 @@
+# TunTunShu 开发约定
+
+- **技术栈**：Node.js 24+、Hono、Vite、React 19、React Router HashRouter、HeroUI v3、Tailwind CSS v4、PostgreSQL。Hono 输出 HTML 外壳和同源 API，React 在浏览器渲染。
+- **入口**：`src/server/app.ts` 注册页面、管理 API 和脚本下载；Node 入口 `src/server/index.ts`；Vite 开发入口 `src/server/dev.ts`。`src/client/routes` 负责导航和会话校验。
+- **鉴权**：`AUTH_KEY` 是管理密钥。浏览器保存为 `localStorage['tts-auth']`，管理 API 使用 Bearer。退出或当前令牌收到 401 时先清掉令牌再跳转登录。列表只返回脱敏信息，通过按 ID 的鉴权端点读取凭据。
+- **数据**：运行时只访问 `tts` schema；`src/server/db/migrate.ts` 保管版本迁移。`src/server/scripts/import-legacy.ts` 在一致性快照中只读 `public`，按原 ID 导入 `tts`，预览和最终切换分别记录导入完成标记。
+- **new-api**：用户级请求使用 PAT 和兼容头 `New-Api-User`；模型列表使用上游 API Key。同时判断 HTTP 状态和 JSON `success`。Key 状态以上游为准，启停调用上游 `PUT /api/token/?status_only=true`。完整拉取并验证列表后才可清理本地过期快照；仍出现在上游列表的过期 Key 保留。站点和上游模型的启停为本地状态。
+- **签到和任务**：直连签到；遇到人机验证先回查签到是否开放，再引导手动完成。批量任务在进程内执行，同站点串行、最多四个站点并发，前端轮询进度。历史状态日志保存在 `tts.system_task_logs`。
+- **上游管理**：`src/client/pages/UpstreamPage` 的四个列表由 URL 决定搜索和选中状态。数据库 ID 以字符串传给客户端，避免 JavaScript 数字精度问题。
+- **油猴脚本**：`src/userscript/main.ts` 及其业务模块由 Vite 打包成 IIFE。服务端生成安装元数据和实例配置。新版 PAT 读取上游可授予的权限目录并全选；保留旧版 token 流程。以 `src/shared/script.ts` 为脚本版本的唯一来源。
+- **校验**：提交前运行 `npm run typecheck`、`npm run lint`、`npm test`、`npm run build`；测试上游写操作时使用模拟响应或经授权的独立实例。

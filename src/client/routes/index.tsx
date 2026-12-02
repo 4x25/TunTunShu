@@ -1,16 +1,20 @@
-import { Route, Routes } from "react-router";
+import { Navigate, Route, Routes } from "react-router";
+import AuthGuard from "./AuthGuard";
+import LoginPage from "../pages/LoginPage";
 import AppLayout from "../layouts/AppLayout";
-import HomePage from "../pages/HomePage";
-import ModelDetailPage from "../pages/ModelDetail";
+import UpstreamPage from "../pages/UpstreamPage";
 import NotFoundPage from "../pages/NotFound";
 
 export default function AppRoutes() {
   return (
     <Routes>
-      <Route element={<AppLayout />}>
-        <Route index element={<HomePage />} />
-        <Route path="models/:modelId" element={<ModelDetailPage />} />
-        <Route path="*" element={<NotFoundPage />} />
+      <Route path="login" element={<LoginPage />} />
+      <Route element={<AuthGuard />}>
+        <Route element={<AppLayout />}>
+          <Route index element={<Navigate to="/upstream" replace />} />
+          <Route path="upstream" element={<UpstreamPage />} />
+          <Route path="*" element={<NotFoundPage />} />
+        </Route>
       </Route>
     </Routes>
   );

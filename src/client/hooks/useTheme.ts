@@ -9,7 +9,7 @@ const subscribe = (onChange: () => void) => {
 
 export function useTheme() {
   const prefersDark = useSyncExternalStore(subscribe, () => darkModeQuery.matches);
-  const [preference, setPreference] = useLocalStorageState<"light" | "dark">("app-theme");
+  const [preference, setPreference] = useLocalStorageState<"light" | "dark">("tts-theme");
   const theme = preference === "light" || preference === "dark"
     ? preference
     : prefersDark ? "dark" : "light";
