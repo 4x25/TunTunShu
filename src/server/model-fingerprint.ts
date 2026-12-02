@@ -56,8 +56,7 @@ interface EvaluatedSample extends SampleInspection {
 }
 
 function errorText(error: unknown, secret: string): string {
-  const { message } = describeError(error);
-  return redactSecret(message, secret);
+  return describeError(error, secret).message;
 }
 
 /**

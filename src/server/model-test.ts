@@ -361,6 +361,7 @@ export async function resolveUpstreamTimeoutMs(): Promise<number> {
 
 export function describeError(
   err: unknown,
+  secret: string,
 ): { message: string; httpStatus?: number } {
   const e = err as {
     name?: string;
@@ -373,12 +374,24 @@ export function describeError(
   }
   const status = typeof e?.statusCode === "number" ? e.statusCode : undefined;
   const body = typeof e?.responseBody === "string"
-    ? e.responseBody.slice(0, 300)
+    ? redactSecret(e.responseBody, secret).slice(0, 300)
     : "";
-  const base = e?.message ?? String(err);
+  const base = redactSecret(e?.message ?? String(err), secret);
   const message = [status, base, body && `| ${body}`]
     .filter(Boolean).join(" ").slice(0, 400);
   return { message, httpStatus: status };
+}
+
+function redactToolInput(value: unknown, secret: string): unknown {
+  if (typeof value === "string") return redactSecret(value, secret);
+  if (Array.isArray(value)) return value.map((item) => redactToolInput(item, secret));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+      redactSecret(key, secret),
+      redactToolInput(item, secret),
+    ]));
+  }
+  return value;
 }
 
 /** 对某个上游模型按其 endpoint_type 直连上游发起一次测试。 */
@@ -400,14 +413,17 @@ export async function testUpstreamModel(
       kind,
       prompt: spec.prompt,
       imageLabel: spec.imageLabel,
-      reply: out.text,
-      toolCalls: out.toolCalls,
+      reply: redactSecret(out.text, apiKey),
+      toolCalls: out.toolCalls.map(({ name, input }) => ({
+        name: redactSecret(name, apiKey),
+        input: redactToolInput(input, apiKey),
+      })),
       pass,
-      reason,
+      reason: redactSecret(reason, apiKey),
       latencyMs: Date.now() - startedAt,
     };
   } catch (err) {
-    const { message, httpStatus } = describeError(err);
+    const { message, httpStatus } = describeError(err, apiKey);
     return {
       endpointType,
       kind,
@@ -419,7 +435,7 @@ export async function testUpstreamModel(
       reason: "请求失败",
       latencyMs: Date.now() - startedAt,
       httpStatus,
-      error: redactSecret(message, apiKey),
+      error: message,
     };
   }
 }
