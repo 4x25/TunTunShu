@@ -5,11 +5,10 @@ import {
   Chip,
   ComboBox,
   Dropdown,
-  Input,
+  InputGroup,
   ListBox,
   Modal,
   SearchField,
-  Select,
   Spinner,
   Surface,
   Switch,
@@ -22,7 +21,7 @@ import {
   Copy,
   ArrowUpRightFromSquare,
 } from "@gravity-ui/icons";
-import { Claude, Gemini, OpenAI } from "@lobehub/icons";
+import { Icon } from "@iconify/react";
 import { useDebounce } from "ahooks";
 import { useSearchParams } from "react-router";
 import { scriptVersion } from "../../../shared/script";
@@ -93,11 +92,12 @@ const endpoints = {
   claude_messages: "Claude Messages",
   gemini_generate: "Gemini Generate",
 };
+const endpointTypes = Object.keys(endpoints) as Array<keyof typeof endpoints>;
 const endpointIcons = {
-  openai_chat: OpenAI,
-  openai_responses: OpenAI,
-  claude_messages: Claude,
-  gemini_generate: Gemini,
+  openai_chat: "simple-icons:openai",
+  openai_responses: "devicon-plain:codex",
+  claude_messages: "simple-icons:claude",
+  gemini_generate: "simple-icons:googlegemini",
 };
 const send = <T,>(path: string, body?: unknown, method = "POST") =>
   api<T>(path, {
@@ -329,6 +329,9 @@ function ResourceColumn({
               row.quota_per_unit && row.quota_per_unit > 0
                 ? row.quota_per_unit
                 : 500000;
+            const endpoint =
+              endpointTypes.find((type) => type === row.endpoint_type) ??
+              "openai_chat";
             const state = isKey
               ? (["未知", "启用", "停用", "已过期", "额度耗尽"][
                   row.upstream_status ?? 0
@@ -424,43 +427,6 @@ function ResourceColumn({
                 )}
                 {isModel && (
                   <div className="grid gap-2">
-                    <Select
-                      aria-label="端点类型"
-                      value={row.endpoint_type ?? "openai_chat"}
-                      isDisabled={!!pending}
-                      onChange={(value) => {
-                        if (value)
-                          void act(row, "切换端点", () =>
-                            send(url, { endpointType: value }, "PATCH"),
-                          );
-                      }}
-                    >
-                      <Select.Trigger>
-                        <Select.Value />
-                        <Select.Indicator />
-                      </Select.Trigger>
-                      <Select.Popover>
-                        <ListBox>
-                          {(
-                            Object.keys(endpoints) as Array<
-                              keyof typeof endpoints
-                            >
-                          ).map((id) => {
-                            const Icon = endpointIcons[id];
-                            return (
-                              <ListBox.Item
-                                key={id}
-                                id={id}
-                                textValue={endpoints[id]}
-                              >
-                                <Icon size={16} aria-hidden="true" />
-                                {endpoints[id]}
-                              </ListBox.Item>
-                            );
-                          })}
-                        </ListBox>
-                      </Select.Popover>
-                    </Select>
                     <ComboBox
                       key={`${row.id}/${row.model_id ?? ""}`}
                       aria-label="统一模型映射"
@@ -479,10 +445,80 @@ function ResourceColumn({
                           );
                       }}
                     >
-                      <ComboBox.InputGroup>
-                        <Input placeholder="未映射" />
-                        <ComboBox.Trigger />
-                      </ComboBox.InputGroup>
+                      <InputGroup fullWidth>
+                        <InputGroup.Prefix
+                          className="shrink-0 px-1"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          <Dropdown>
+                            <Tooltip>
+                              <Button
+                                size="sm"
+                              variant="ghost"
+                              slot={null}
+                              isIconOnly
+                                isDisabled={!!pending}
+                                aria-label={`切换协议：${endpoints[endpoint]}`}
+                              >
+                                <Icon
+                                  icon={endpointIcons[endpoint]}
+                                  width={16}
+                                  height={16}
+                                  aria-hidden="true"
+                                />
+                              </Button>
+                              <Tooltip.Content>
+                                {endpoints[endpoint]}
+                              </Tooltip.Content>
+                            </Tooltip>
+                            <Dropdown.Popover placement="bottom start">
+                              <Dropdown.Menu
+                                aria-label="协议类型"
+                                selectionMode="single"
+                                disallowEmptySelection
+                                selectedKeys={[endpoint]}
+                                onSelectionChange={(keys) => {
+                                  if (keys === "all") return;
+                                  const [value] = keys;
+                                  if (value && value !== endpoint) {
+                                    void act(row, "切换端点", () =>
+                                      send(
+                                        url,
+                                        { endpointType: value },
+                                        "PATCH",
+                                      ),
+                                    );
+                                  }
+                                }}
+                              >
+                                {endpointTypes.map((id) => (
+                                  <Dropdown.Item
+                                    key={id}
+                                    id={id}
+                                    textValue={endpoints[id]}
+                                  >
+                                    <Icon
+                                      icon={endpointIcons[id]}
+                                      width={16}
+                                      height={16}
+                                      aria-hidden="true"
+                                    />
+                                    {endpoints[id]}
+                                    <Dropdown.ItemIndicator />
+                                  </Dropdown.Item>
+                                ))}
+                              </Dropdown.Menu>
+                            </Dropdown.Popover>
+                          </Dropdown>
+                        </InputGroup.Prefix>
+                        <InputGroup.Input
+                          className="min-w-0 ps-2"
+                          placeholder="未映射"
+                        />
+                        <InputGroup.Suffix className="shrink-0 border-0 px-1">
+                          <ComboBox.Trigger className="static translate-y-0 px-1" />
+                        </InputGroup.Suffix>
+                      </InputGroup>
                       <ComboBox.Popover>
                         <ListBox>
                           <ListBox.Item id="clear">解除映射</ListBox.Item>
@@ -499,7 +535,11 @@ function ResourceColumn({
                         </ListBox>
                       </ComboBox.Popover>
                     </ComboBox>
-                    {row.perf && <Performance perf={row.perf} />}
+                    {row.perf && (
+                      <div>
+                        <Performance perf={row.perf} />
+                      </div>
+                    )}
                   </div>
                 )}
                 {!isModel && (

@@ -23,7 +23,7 @@
     "@heroui/styles": "^3.2.6",
     "@hono/node-server": "^2.1.1",
     "@hono/zod-validator": "^0.9.1",
-    "@lobehub/icons": "^5.18.0",
+    "@iconify/react": "^6.0.4",
     "@noble/hashes": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "ahooks": "^3.10.0",
