@@ -27,6 +27,7 @@ import { useSearchParams } from "react-router";
 import { scriptVersion } from "../../../shared/script";
 import { api, tokenKey } from "../../lib/api";
 import { ResourceDialog, type Edit } from "./ResourceDialog";
+import brandIcons from "./endpoint-icons.json";
 import { usePage, type Row } from "./usePage";
 
 const columns = [
@@ -94,10 +95,10 @@ const endpoints = {
 };
 const endpointTypes = Object.keys(endpoints) as Array<keyof typeof endpoints>;
 const endpointIcons = {
-  openai_chat: "simple-icons:openai",
-  openai_responses: "devicon-plain:codex",
-  claude_messages: "simple-icons:claude",
-  gemini_generate: "simple-icons:googlegemini",
+  openai_chat: brandIcons.openai,
+  openai_responses: brandIcons.codex,
+  claude_messages: brandIcons.claude,
+  gemini_generate: brandIcons.googlegemini,
 };
 const send = <T,>(path: string, body?: unknown, method = "POST") =>
   api<T>(path, {
