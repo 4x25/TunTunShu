@@ -3,7 +3,7 @@
 - **技术栈**：Node.js 24+、Hono、Vite、React 19、React Router HashRouter、HeroUI v3、Tailwind CSS v4、PostgreSQL。Hono 输出 HTML 外壳和同源 API，React 在浏览器渲染。
 - **入口**：`src/server/app.ts` 注册页面、管理 API 和脚本下载；Node 入口 `src/server/index.ts`；Vite 开发入口 `src/server/dev.ts`。`src/client/routes` 负责导航和会话校验。
 - **鉴权**：`AUTH_KEY` 是管理密钥。浏览器保存为 `localStorage['tts-auth']`，管理 API 使用 Bearer。退出或当前令牌收到 401 时先清掉令牌再跳转登录。列表只返回脱敏信息，通过按 ID 的鉴权端点读取凭据。
-- **数据**：运行时只访问 `tts` schema；`src/server/db/migrate.ts` 保管版本迁移。`src/server/scripts/import-legacy.ts` 在一致性快照中只读 `public`，按原 ID 导入 `tts`，预览和最终切换分别记录导入完成标记。
+- **数据**：运行时只访问 `tts` schema；`src/server/db/migrate.ts` 保管版本迁移。`src/server/db/import-legacy.ts` 在一致性快照中只读 `public`，按原 ID 导入。最终导入在一个事务内将预览业务表和任务日志归档到 `tts_legacy_preview`，并按旧库最终快照重建 `tts` 业务表；阶段完成标记用于安全重试。
 - **new-api**：用户级请求使用 PAT 和兼容头 `New-Api-User`；模型列表使用上游 API Key。同时判断 HTTP 状态和 JSON `success`。Key 状态以上游为准，启停调用上游 `PUT /api/token/?status_only=true`。完整拉取并验证列表后才可清理本地过期快照；仍出现在上游列表的过期 Key 保留。站点和上游模型的启停为本地状态。
 - **签到和任务**：直连签到；遇到人机验证先回查签到是否开放，再引导手动完成。批量任务在进程内执行，同站点串行、最多四个站点并发，前端轮询进度。历史状态日志保存在 `tts.system_task_logs`。
 - **上游管理**：`src/client/pages/UpstreamPage` 的四个列表由 URL 决定搜索和选中状态。数据库 ID 以字符串传给客户端，避免 JavaScript 数字精度问题。
