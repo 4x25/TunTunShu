@@ -21,7 +21,12 @@ import type {
   Challenge,
   FingerprintBank,
 } from "./fingerprint/types.ts";
-import type { FingerprintResult } from "../shared/model-diagnostics.ts";
+import {
+  fingerprintSampleCount,
+  type FingerprintResult,
+  type FingerprintSampleProgress,
+  type FingerprintSampleTiming,
+} from "../shared/model-diagnostics.ts";
 import type { ModelTarget } from "./model-target.ts";
 import {
   buildModel,
@@ -44,13 +49,13 @@ interface RawSample {
   text: string;
   capped: boolean;
   latencyMs: number;
+  outputTokens?: number;
   error?: string;
 }
 
-interface EvaluatedSample extends SampleInspection {
+interface EvaluatedSample extends SampleInspection, FingerprintSampleTiming {
   index: number;
   expectedCount: number;
-  latencyMs: number;
   text: string;
   error?: string;
 }
@@ -69,6 +74,7 @@ async function sampleWithStream(
   timeoutMs: number,
   apiKey: string,
   signal: AbortSignal,
+  onText?: (text: string) => void,
 ): Promise<RawSample> {
   const startedAt = Date.now();
   const controller = new AbortController();
@@ -93,10 +99,13 @@ async function sampleWithStream(
         streamError = errorText(error, apiKey);
       },
     });
+    // Observe usage immediately: an intentional abort may reject this promise.
+    const usage = Promise.resolve(result.totalUsage).catch(() => undefined);
     let checkedAt = 0;
     try {
       for await (const delta of result.textStream) {
         text += delta;
+        onText?.(text);
         if (text.length > MAX_SAMPLE_CHARS) {
           tooLong = true;
           controller.abort();
@@ -145,10 +154,14 @@ async function sampleWithStream(
         signal,
       );
     }
+    const finalUsage = !capped && !tooLong && !timedOut && !finishError
+      ? await usage
+      : undefined;
     return {
       text,
       capped,
       latencyMs: Date.now() - startedAt,
+      outputTokens: finalUsage?.outputTokenDetails.textTokens ?? finalUsage?.outputTokens,
       error: tooLong ? "输出过长" : finishError,
     };
   } catch (error) {
@@ -218,6 +231,7 @@ async function sampleWithoutStream(
       text: text.slice(0, MAX_SAMPLE_CHARS),
       capped: false,
       latencyMs: Date.now() - startedAt,
+      outputTokens: result.usage.outputTokenDetails.textTokens ?? result.usage.outputTokens,
       error: tooLong ? "输出过长" : finishReasonError(result.finishReason),
     };
   } catch (error) {
@@ -238,6 +252,7 @@ function evaluateSample(
   challenge: Challenge,
   sample: RawSample,
   apiKey: string,
+  timing: FingerprintSampleTiming,
 ): EvaluatedSample {
   return {
     index,
@@ -246,13 +261,80 @@ function evaluateSample(
       error: sample.error,
       capped: sample.capped,
     }),
-    latencyMs: sample.latencyMs,
+    ...timing,
     text: redactSecret(sample.text, apiKey).slice(
       0,
       MAX_RETURNED_SAMPLE_CHARS,
     ),
     error: sample.error ? redactSecret(sample.error, apiKey) : undefined,
   };
+}
+
+async function collectSample(
+  index: number,
+  challenge: Challenge,
+  model: Model,
+  timeoutMs: number,
+  apiKey: string,
+  signal: AbortSignal,
+  onProgress?: (sample: FingerprintSampleProgress) => void,
+) {
+  const startedAt = performance.now();
+  let firstTextMs: number | null = null;
+  let lastTextMs = 0;
+  let text = "";
+
+  function timing(latencyMs: number, output: string, outputTokens?: number): FingerprintSampleTiming {
+    const duration = firstTextMs === null ? latencyMs : lastTextMs - firstTextMs;
+    // Integer challenges have short digit groups and separators. Without usage,
+    // the text length gives a rough estimate, independent of the upstream tokenizer.
+    const estimatedRate = outputTokens === undefined;
+    const tokens = outputTokens ?? Math.ceil(output.length / 3);
+    return {
+      firstTextMs: firstTextMs === null ? null : Math.round(firstTextMs),
+      tokensPerSecond: tokens > 0 && duration > 0 ? tokens * 1000 / duration : null,
+      estimatedRate,
+      latencyMs,
+    };
+  }
+
+  function publish() {
+    if (signal.aborted) return;
+    onProgress?.({
+      index,
+      expectedCount: challenge.expected_count,
+      parsedNumbers: parseNumbers(text.replace(/\d+$/, "")).length,
+      ...timing(Math.round(performance.now() - startedAt), text),
+      done: false,
+    });
+  }
+
+  publish();
+  const timer = onProgress && setInterval(publish, 250);
+  try {
+    const sample = await sampleWithStream(model, challenge, timeoutMs, apiKey, signal, (output) => {
+      const now = performance.now() - startedAt;
+      text = output;
+      lastTextMs = now;
+      if (firstTextMs === null && output.trim()) {
+        firstTextMs = now;
+        publish();
+      }
+    });
+    const measured = timing(sample.latencyMs, sample.text, sample.outputTokens);
+    const evaluated = evaluateSample(index, challenge, sample, apiKey, measured);
+    if (!signal.aborted) onProgress?.({
+      index,
+      expectedCount: challenge.expected_count,
+      parsedNumbers: evaluated.parsedNumbers,
+      ...measured,
+      done: true,
+      accepted: evaluated.accepted,
+    });
+    return evaluated;
+  } finally {
+    clearInterval(timer);
+  }
 }
 
 function emptyResult(
@@ -324,6 +406,9 @@ function toResult(
       anomalous: sample.anomalous,
       capped: sample.capped,
       latencyMs: sample.latencyMs,
+      firstTextMs: sample.firstTextMs,
+      tokensPerSecond: sample.tokensPerSecond,
+      estimatedRate: sample.estimatedRate,
       text: sample.text,
       error: sample.error,
     })),
@@ -352,10 +437,11 @@ function toResult(
 export async function fingerprintUpstreamModel(
   target: ModelTarget,
   signal: AbortSignal,
+  onProgress?: (sample: FingerprintSampleProgress) => void,
 ): Promise<FingerprintResult> {
   const startedAt = Date.now();
   const { bank, detector } = await loadFingerprintData();
-  const challenges = generateChallenges(3);
+  const challenges = generateChallenges(fingerprintSampleCount);
   const timeoutMs = Math.max(await resolveUpstreamTimeoutMs(), MIN_TIMEOUT_MS);
 
   let model: Model;
@@ -374,21 +460,12 @@ export async function fingerprintUpstreamModel(
     );
   }
 
-  const settled = await Promise.allSettled(
-    challenges.map((challenge) =>
-      sampleWithStream(model, challenge, timeoutMs, target.apiKey, signal)
+  const samples = await Promise.all(
+    challenges.map((challenge, index) =>
+      collectSample(index, challenge, model, timeoutMs, target.apiKey, signal, onProgress)
     ),
   );
-  const samples = challenges.map((challenge, index) => {
-    const result = settled[index];
-    const raw: RawSample = result.status === "fulfilled" ? result.value : {
-      text: "",
-      capped: false,
-      latencyMs: 0,
-      error: errorText(result.reason, target.apiKey),
-    };
-    return evaluateSample(index, challenge, raw, target.apiKey);
-  });
+  signal.throwIfAborted();
 
   const outputs = samples.map((sample) => ({
     text: sample.accepted ? sample.normalizedText : "",

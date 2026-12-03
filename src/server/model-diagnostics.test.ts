@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { adminApi } from "./auth.ts";
 import { resources } from "./resources.ts";
 import { TEST_IMAGES } from "./model-test-images.ts";
-import type { EndpointType, FingerprintResult, TestResult } from "../shared/model-diagnostics.ts";
+import { fingerprintStreamType, type EndpointType, type FingerprintEvent, type FingerprintResult, type TestResult } from "../shared/model-diagnostics.ts";
 
 const query = vi.hoisted(() => vi.fn());
 vi.mock("./db/client.ts", () => ({ database: () => query }));
@@ -21,10 +21,10 @@ function target(endpointType: EndpointType = "openai_chat") {
   }]).mockResolvedValueOnce([]);
 }
 
-function request(path: string, body?: object) {
+function request(path: string, body?: object, accept = "application/json") {
   return app.request(`/upstream-models/${modelId}/${path}`, {
     method: "POST",
-    headers: { Authorization: "Bearer test-admin", "Content-Type": "application/json" },
+    headers: { Authorization: "Bearer test-admin", "Content-Type": "application/json", Accept: accept },
     body: body ? JSON.stringify(body) : undefined,
   });
 }
@@ -121,5 +121,80 @@ test("指纹验证加载参考库并处理三条模拟采样", async () => {
   const result = await response.json() as FingerprintResult;
   expect(result).toMatchObject({ claimedModel: "test-model", usedOutputs: 3, bankModelCount: 60 });
   expect(result.samples).toHaveLength(3);
+  expect(result.samples.every((sample) => sample.firstTextMs === null && sample.estimatedRate)).toBe(true);
   expect(fetchMock).toHaveBeenCalledTimes(6);
+});
+
+test("指纹响应在结束前报告三个样本的进度，并返回最终用量指标", async () => {
+  target();
+  let finish!: () => void;
+  const waitToFinish = new Promise<void>((resolve) => { finish = resolve; });
+  const encoder = new TextEncoder();
+  const chunk = (delta: object, finishReason: string | null = null) => ({
+    id: "synthetic-stream",
+    model: "test-model",
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
+  });
+  const event = (data: object) => `data: ${JSON.stringify(data)}\n\n`;
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => new Response(
+    new ReadableStream({
+      async start(controller) {
+        controller.enqueue(encoder.encode(event(chunk({ role: "assistant", content: "22, " }))));
+        await waitToFinish;
+        controller.enqueue(encoder.encode(
+          event(chunk({ content: "42, 18" })) +
+          event(chunk({}, "stop")) +
+          event({ choices: [], usage: { prompt_tokens: 20, completion_tokens: 7, total_tokens: 27 } }) +
+          "data: [DONE]\n\n",
+        ));
+        controller.close();
+      },
+    }),
+    { headers: { "Content-Type": "text/event-stream" } },
+  ));
+  vi.stubGlobal("fetch", fetchMock);
+
+  const response = await request("fingerprint", undefined, fingerprintStreamType);
+  expect(response.headers.get("Content-Type")).toContain(fingerprintStreamType);
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  const live = new Set<number>();
+  let data = "";
+  const events: FingerprintEvent[] = [];
+  try {
+    while (live.size < 3) {
+      const { value, done } = await reader.read();
+      expect(done).toBe(false);
+      data += decoder.decode(value, { stream: true });
+      const lines = data.split("\n");
+      data = lines.pop() ?? "";
+      for (const line of lines) {
+        const update: FingerprintEvent = JSON.parse(line);
+        events.push(update);
+        if (update.type === "sample" && !update.sample.done && update.sample.parsedNumbers > 0) {
+          expect(update.sample.firstTextMs).toBeGreaterThanOrEqual(0);
+          live.add(update.sample.index);
+        }
+      }
+    }
+    expect(events.every((update) => update.type === "sample" && !update.sample.done)).toBe(true);
+    finish();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      data += decoder.decode(value, { stream: true });
+    }
+    const remaining: FingerprintEvent[] = data.trim().split("\n").map((line) => JSON.parse(line));
+    const completed = remaining.flatMap((update) => update.type === "sample" && update.sample.done ? [update.sample] : []);
+    expect(completed).toHaveLength(3);
+    for (const sample of completed) {
+      expect(sample).toMatchObject({ parsedNumbers: 3, estimatedRate: false, accepted: false });
+      expect(sample.tokensPerSecond).toBeGreaterThan(0);
+      expect(sample.latencyMs).toBeGreaterThanOrEqual(sample.firstTextMs!);
+    }
+    expect(remaining.at(-1)).toMatchObject({ type: "result", result: { claimedModel: "test-model" } });
+  } finally {
+    finish();
+    await reader.cancel();
+  }
 });

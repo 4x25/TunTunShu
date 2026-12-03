@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { stream } from "hono/streaming";
 import { z } from "zod";
 import { database } from "./db/client.ts";
 import {
@@ -14,7 +15,7 @@ import {
 } from "./newapi.ts";
 import { checkinSnapshot, directCheckin, today } from "./checkin.ts";
 import { fetchPerf, rowPerf } from "./perf.ts";
-import { endpointTypes } from "../shared/model-diagnostics.ts";
+import { endpointTypes, fingerprintStreamType, type FingerprintEvent } from "../shared/model-diagnostics.ts";
 import { loadModelTarget } from "./model-target.ts";
 import { testUpstreamModel } from "./model-test.ts";
 import { fingerprintUpstreamModel } from "./model-fingerprint.ts";
@@ -638,6 +639,26 @@ resources.post("/upstream-models/:id/test", async (c) => {
 resources.post("/upstream-models/:id/fingerprint", async (c) => {
   const target = await loadModelTarget(id.parse(c.req.param("id")));
   if (!target) throw new Missing("上游模型不存在");
+  c.header("Vary", "Accept", { append: true });
+  if (c.req.header("Accept") === fingerprintStreamType) {
+    c.header("Content-Type", `${fingerprintStreamType}; charset=utf-8`);
+    c.header("Cache-Control", "no-store, no-transform");
+    c.header("X-Accel-Buffering", "no");
+    return stream(c, async (output) => {
+      const disconnect = new AbortController();
+      output.onAbort(() => disconnect.abort());
+      const signal = AbortSignal.any([c.req.raw.signal, disconnect.signal]);
+      const send = (event: FingerprintEvent) => output.writeln(JSON.stringify(event));
+      try {
+        const result = await fingerprintUpstreamModel(target, signal, (sample) => {
+          void send({ type: "sample", sample });
+        });
+        if (!signal.aborted) await send({ type: "result", result });
+      } catch {
+        if (!signal.aborted) await send({ type: "error", message: "指纹验证失败，请重试" });
+      }
+    });
+  }
   return c.json(await fingerprintUpstreamModel(target, c.req.raw.signal));
 });
 resources.patch("/upstream-models/:id", async (c) => {

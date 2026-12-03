@@ -5,10 +5,10 @@ export function logout() {
   location.replace("/#/login");
 }
 
-export async function api<T>(
+export async function apiResponse(
   path: string,
   options: RequestInit = {},
-): Promise<T> {
+): Promise<Response> {
   const token = localStorage.getItem(tokenKey);
   const headers = new Headers(options.headers);
   if (token) headers.set("Authorization", `Bearer ${token}`);
@@ -20,11 +20,18 @@ export async function api<T>(
   });
   if (response.status === 401 && token === localStorage.getItem(tokenKey))
     logout();
-  const data = await response.json().catch(() => null);
-  if (!response.ok)
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
     throw new Error(
       typeof data?.error === "string" ? data.error : `HTTP ${response.status}`,
     );
+  }
+  return response;
+}
+
+export async function api<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await apiResponse(path, options);
+  const data = await response.json().catch(() => null);
   if (data === null) throw new Error("服务返回了无效数据");
   return data;
 }

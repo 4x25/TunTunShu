@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import type { FingerprintResult, TestKind, TestResult } from "../../../shared/model-diagnostics.ts";
-import { api } from "../../lib/api";
+import {
+  fingerprintStreamType,
+  type FingerprintEvent,
+  type FingerprintResult,
+  type FingerprintSampleProgress,
+  type TestKind,
+  type TestResult,
+} from "../../../shared/model-diagnostics.ts";
+import { api, apiResponse } from "../../lib/api";
 
 export const diagnosticLabels = {
   fingerprint: "指纹验证",
@@ -12,11 +19,46 @@ export const diagnosticLabels = {
 type Target = { id: string; name: string; kind: TestKind | "fingerprint" };
 type Result = TestResult | FingerprintResult;
 
+async function streamFingerprint(
+  path: string,
+  signal: AbortSignal,
+  onSample: (sample: FingerprintSampleProgress) => void,
+) {
+  const response = await apiResponse(path, {
+    method: "POST",
+    headers: { Accept: fingerprintStreamType },
+    signal,
+  });
+  if (!response.body || !response.headers.get("Content-Type")?.startsWith(fingerprintStreamType))
+    throw new Error("服务未返回指纹进度流");
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error("进度流已中断，未收到指纹结果");
+      const lines = (pending + value).split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line) continue;
+        const event: FingerprintEvent = JSON.parse(line);
+        if (event.type === "result") return event.result;
+        if (event.type === "error") throw new Error(event.message);
+        if (event.type === "sample") onSample(event.sample);
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
 export function useModelDiagnostic() {
   const [target, setTarget] = useState<Target>();
   const [isOpen, setOpen] = useState(false);
   const [result, setResult] = useState<Result>();
   const [error, setError] = useState("");
+  const [samples, setSamples] = useState<Partial<Record<number, FingerprintSampleProgress>>>({});
   const request = useRef<AbortController | null>(null);
 
   useEffect(() => () => request.current?.abort(), []);
@@ -29,16 +71,19 @@ export function useModelDiagnostic() {
     setOpen(true);
     setResult(undefined);
     setError("");
-    const fingerprint = next.kind === "fingerprint";
+    setSamples({});
     try {
-      const out = await api<Result>(
-        `/upstream-models/${next.id}/${fingerprint ? "fingerprint" : "test"}`,
-        {
+      const path = `/upstream-models/${next.id}`;
+      const out = next.kind === "fingerprint"
+        ? await streamFingerprint(`${path}/fingerprint`, controller.signal, (sample) => {
+          if (!controller.signal.aborted)
+            setSamples((current) => ({ ...current, [sample.index]: sample }));
+        })
+        : await api<TestResult>(`${path}/test`, {
           method: "POST",
-          body: fingerprint ? undefined : JSON.stringify({ kind: next.kind }),
+          body: JSON.stringify({ kind: next.kind }),
           signal: controller.signal,
-        },
-      );
+        });
       if (!controller.signal.aborted) setResult(out);
     } catch (cause) {
       if (!controller.signal.aborted)
@@ -54,5 +99,5 @@ export function useModelDiagnostic() {
     setOpen(false);
   }
 
-  return { target, isOpen, result, error, run, close };
+  return { target, isOpen, result, error, samples, run, close };
 }

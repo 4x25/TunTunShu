@@ -27,7 +27,22 @@ export interface TestResult {
   error?: string;
 }
 
-export interface FingerprintSampleResult {
+export interface FingerprintSampleTiming {
+  firstTextMs: number | null;
+  tokensPerSecond: number | null;
+  estimatedRate: boolean;
+  latencyMs: number;
+}
+
+export interface FingerprintSampleProgress extends FingerprintSampleTiming {
+  index: number;
+  expectedCount: number;
+  parsedNumbers: number;
+  done: boolean;
+  accepted?: boolean;
+}
+
+export interface FingerprintSampleResult extends FingerprintSampleTiming {
   index: number;
   expectedCount: number;
   parsedNumbers: number;
@@ -37,10 +52,16 @@ export interface FingerprintSampleResult {
   rawOutOfRangeCount: number;
   anomalous: boolean;
   capped: boolean;
-  latencyMs: number;
   text: string;
   error?: string;
 }
+
+export const fingerprintSampleCount = 3;
+export const fingerprintStreamType = "application/x-ndjson";
+export type FingerprintEvent =
+  | { type: "sample"; sample: FingerprintSampleProgress }
+  | { type: "result"; result: FingerprintResult }
+  | { type: "error"; message: string };
 
 export interface FingerprintCandidateResult {
   model: string;
