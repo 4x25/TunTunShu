@@ -376,18 +376,9 @@ resources.patch("/sites/:id", async (c) => {
   const row = await withSite(siteId, async () => {
     const db = database();
     return db.begin(async (tx) => {
-      const [locked] = await tx<
-        { origin: string }[]
-      >`select origin from tts.sites where id=${siteId} for update`;
+      const [locked] =
+        await tx`select id from tts.sites where id=${siteId} for update`;
       if (!locked) throw new Missing("站点不存在");
-      if (
-        form.origin &&
-        form.origin !== locked.origin &&
-        (await tx`select id from tts.accounts where site_id=${siteId} limit 1`)
-          .length
-      ) {
-        throw new Conflict("该站点已有账号，请新增站点以免凭据发送到不同域名");
-      }
       const fields = Object.fromEntries(
         Object.entries(changes).filter(([, value]) => value !== undefined),
       ) as Record<string, string | boolean | null>;

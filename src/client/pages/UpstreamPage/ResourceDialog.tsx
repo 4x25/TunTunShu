@@ -1,5 +1,13 @@
 import { useState } from "react";
-import { Button, Form, Input, Label, Modal, TextField } from "@heroui/react";
+import {
+  Button,
+  Form,
+  Input,
+  InputGroup,
+  Label,
+  Modal,
+  TextField,
+} from "@heroui/react";
 import { api } from "../../lib/api";
 import type { Row } from "./usePage";
 
@@ -152,18 +160,25 @@ export function ResourceDialog({
                   onChange={setName}
                 >
                   <Label>名称</Label>
-                  <Input variant="secondary" />
+                  {edit.path === "models" ? (
+                    <Input variant="secondary" />
+                  ) : (
+                    <InputGroup variant="secondary">
+                      <InputGroup.Input className="min-w-0" />
+                      <InputGroup.Suffix className="shrink-0 px-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          isDisabled={busy}
+                          onPress={() => void probe()}
+                        >
+                          自动获取名称
+                        </Button>
+                      </InputGroup.Suffix>
+                    </InputGroup>
+                  )}
                 </TextField>
-                {edit.path !== "models" && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    isDisabled={busy}
-                    onPress={() => void probe()}
-                  >
-                    自动获取名称
-                  </Button>
-                )}
                 {edit.path === "sites" && (
                   <TextField value={remark} onChange={setRemark}>
                     <Label>备注</Label>
