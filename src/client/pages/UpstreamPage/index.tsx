@@ -11,6 +11,7 @@ import {
   ListBox,
   Modal,
   SearchField,
+  Skeleton,
   Spinner,
   Surface,
   Switch,
@@ -37,15 +38,15 @@ import {
   Wrench,
 } from "@gravity-ui/icons";
 import { Icon } from "@iconify/react";
-import { useDebounce } from "ahooks";
-import { useSearchParams } from "react-router";
+import { useDebounce, useLatest } from "ahooks";
+import { useOutletContext, useSearchParams } from "react-router";
 import { scriptVersion } from "../../../shared/script";
 import { api, tokenKey } from "../../lib/api";
 import { ResourceDialog, type Edit } from "./ResourceDialog";
 import { ModelDiagnosticDialog } from "./ModelDiagnosticDialog";
 import { diagnosticLabels, useModelDiagnostic } from "./useModelDiagnostic";
 import brandIcons from "./endpoint-icons.json";
-import { usePage, type Row } from "./usePage";
+import { usePage, type Row, type UpstreamListCache } from "./usePage";
 
 const columns = [
   {
@@ -82,6 +83,7 @@ const columns = [
   },
 ] as const;
 type Column = (typeof columns)[number];
+type ColumnPath = Column["path"];
 type Task = {
   total: number;
   success: number;
@@ -110,6 +112,11 @@ const checkinIcons = {
   未开放: CalendarXmark,
   签到失败: TriangleExclamation,
   需手动: TriangleExclamation,
+};
+const checkinColors: Partial<Record<keyof typeof checkinIcons, string>> = {
+  已签到: "text-success opacity-100",
+  签到失败: "text-danger",
+  需手动: "text-warning",
 };
 const authErrors: Record<string, string> = {
   ACCESS_TOKEN_LEGACY_RETIRED: "旧令牌已废弃，请重新录入",
@@ -151,6 +158,7 @@ function RowAction({
   detail,
   separator,
   variant = "outline",
+  className,
   disabled,
   pending,
   onPress,
@@ -160,6 +168,7 @@ function RowAction({
   detail?: string;
   separator?: boolean;
   variant?: "outline" | "danger-soft";
+  className?: string;
   disabled?: boolean;
   pending?: boolean;
   onPress?: () => void;
@@ -170,6 +179,7 @@ function RowAction({
       size="sm"
       isIconOnly
       variant={variant}
+      className={className}
       aria-label={label}
       isDisabled={disabled || pending}
       onPress={onPress}
@@ -275,7 +285,9 @@ function ResourceColumn({
   search,
   pick,
   revision,
+  silentRevision,
   refresh,
+  refreshColumns,
   edit,
   models,
   startBatch,
@@ -288,13 +300,17 @@ function ResourceColumn({
   search: (value: string) => void;
   pick: (id: string) => void;
   revision: number;
+  silentRevision: number;
   refresh: () => void;
+  refreshColumns: (...paths: ColumnPath[]) => void;
   edit: (edit: Edit) => void;
   models: Model[];
   startBatch: (kind: string) => void;
   siteId: string | null;
 }) {
-  const page = usePage(column.path, filters, selected, revision);
+  const cache = useOutletContext<UpstreamListCache>();
+  const page = usePage(column.path, filters, selected, revision, silentRevision, cache);
+  const currentFilters = useLatest(filters);
   const [busy, setBusy] = useState<Record<string, string>>({});
   const [remove, setRemove] = useState<Row | null>(null);
   const [loginHelp, setLoginHelp] = useState(false);
@@ -308,7 +324,7 @@ function ResourceColumn({
     row: Row,
     label: string,
     operation: () => Promise<unknown>,
-    reload = true,
+    refreshAfter: (() => void) | null = refresh,
   ) {
     setBusy((state) => ({ ...state, [row.id]: label }));
     try {
@@ -321,8 +337,48 @@ function ResourceColumn({
         delete next[row.id];
         return next;
       });
-      if (reload) refresh();
+      refreshAfter?.();
     }
+  }
+
+  function detect(row: Row, url: string) {
+    const affected: ColumnPath[] = isSite
+      ? ["sites", "accounts", "upstream-models"]
+      : isKey
+        ? ["api-keys", "upstream-models"]
+        : ["accounts"];
+    return act(
+      row,
+      "同步",
+      async () => {
+        if (isKey) {
+          const { count } = await send<{ ok: true; count: number }>(
+            `${url}/sync-models`,
+          );
+          toast.success(`成功拉取 ${count} 个模型`);
+          return;
+        }
+        const operation = isSite ? "health-check" : "sync";
+        const result = await send<{
+          ok: boolean;
+          keys?: number | null;
+          modelsMayHaveChanged?: boolean;
+        }>(`${url}/${operation}`);
+        if (isAccount && result.keys != null) {
+          const query = new URLSearchParams(currentFilters.current);
+          const matchesKey = query.has("apiKeyQ");
+          const matchesModel = query.has("modelQ");
+          affected.push("api-keys");
+          if (result.modelsMayHaveChanged || matchesKey)
+            affected.push("upstream-models");
+          if (matchesKey || (matchesModel && result.modelsMayHaveChanged))
+            affected.push("sites");
+        }
+        if (!result.ok) throw new Error("同步未全部成功");
+        toast.success("操作完成");
+      },
+      () => refreshColumns(...affected),
+    );
   }
 
   return (
@@ -392,8 +448,19 @@ function ResourceColumn({
         className="min-h-0 flex-1 overflow-auto"
       >
         {page.loading && (
-          <div className="p-4">
-            <Spinner size="sm" />
+          <div role="status">
+            <span className="sr-only">正在加载{column.title}</span>
+            <div aria-hidden="true">
+              {Array.from({ length: 5 }, (_, index) => (
+                <div key={index} className="grid gap-2 border-b border-separator px-3 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <Skeleton className="h-4 w-2/5 rounded" />
+                    <Skeleton className="h-4 w-10 rounded" />
+                  </div>
+                  <Skeleton className="h-3 w-3/5 rounded" />
+                </div>
+              ))}
+            </div>
           </div>
         )}
         {!page.loading && page.error && (
@@ -636,20 +703,7 @@ function ResourceColumn({
                         detail={pending === "同步" ? "处理中…" : undefined}
                         disabled={!!pending || (isKey && !row.enabled)}
                         pending={pending === "同步"}
-                        onPress={() =>
-                          void act(row, "同步", async () => {
-                            const operation = isSite
-                              ? "health-check"
-                              : isAccount
-                                ? "sync"
-                                : "sync-models";
-                            const result = await send<{ ok: boolean }>(
-                              `${url}/${operation}`,
-                            );
-                            if (!result.ok) throw new Error("同步未全部成功");
-                            toast.success("操作完成");
-                          })
-                        }
+                        onPress={() => void detect(row, url)}
                       >
                         {isKey ? (
                           <ArrowDownToLine aria-hidden="true" />
@@ -697,7 +751,7 @@ function ResourceColumn({
                                 row,
                                 "登录",
                                 () => openUpstream(row),
-                                false,
+                                null,
                               );
                             }}
                           >
@@ -705,6 +759,7 @@ function ResourceColumn({
                           </RowAction>
                           <RowAction
                             separator
+                            className={checkinColors[checkin]}
                             label={
                               checkin === "签到" ? checkin : `签到：${checkin}`
                             }
@@ -722,17 +777,22 @@ function ResourceColumn({
                             }
                             pending={pending === "签到"}
                             onPress={() =>
-                              void act(row, "签到", async () => {
-                                const result = await send<{
-                                  ok: boolean;
-                                  message: string;
-                                  skipped: boolean;
-                                }>(`${url}/checkin`);
-                                if (result.ok) toast.success(result.message);
-                                else if (result.skipped)
-                                  toast.info(result.message);
-                                else throw new Error(result.message);
-                              })
+                              void act(
+                                row,
+                                "签到",
+                                async () => {
+                                  const result = await send<{
+                                    ok: boolean;
+                                    message: string;
+                                    skipped: boolean;
+                                  }>(`${url}/checkin`);
+                                  if (result.ok) toast.success(result.message);
+                                  else if (result.skipped)
+                                    toast.info(result.message);
+                                  else throw new Error(result.message);
+                                },
+                                () => refreshColumns("accounts"),
+                              )
                             }
                           >
                             <CheckinIcon aria-hidden="true" />
@@ -756,7 +816,7 @@ function ResourceColumn({
                                 await navigator.clipboard.writeText(key);
                                 toast.success("已复制密钥");
                               },
-                              false,
+                              null,
                             )
                           }
                         >
@@ -791,16 +851,17 @@ function ResourceColumn({
               </article>
             );
           })}
-        {!page.noMore && !!page.data?.list.length && (
-          <Button
-            size="sm"
-            variant="ghost"
-            className="m-2"
-            isDisabled={page.loadingMore}
-            onPress={page.loadMore}
-          >
-            {page.loadingMore ? "加载中…" : "加载更多"}
-          </Button>
+        {!page.loading && !page.noMore && !!page.data?.list.length && (
+          <div className="flex justify-center p-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              isDisabled={page.loadingMore}
+              onPress={page.loadMore}
+            >
+              {page.loadingMore ? "加载中…" : "加载更多"}
+            </Button>
+          </div>
         )}
       </div>
       {isModel && <ModelDiagnosticDialog diagnostic={diagnostic} endpoints={endpoints} />}
@@ -879,6 +940,9 @@ function ResourceColumn({
 export default function UpstreamPage() {
   const [search, setSearch] = useSearchParams();
   const [revision, setRevision] = useState(0);
+  const [silentRevisions, setSilentRevisions] = useState<
+    Partial<Record<ColumnPath, number>>
+  >({});
   const [resourceDialog, setResourceDialog] = useState<{
     edit: Edit;
     isOpen: boolean;
@@ -888,6 +952,12 @@ export default function UpstreamPage() {
   const [taskId, setTaskId] = useState("");
   const [task, setTask] = useState<Task | null>(null);
   const refresh = () => setRevision((current) => current + 1);
+  const refreshColumns = (...paths: ColumnPath[]) =>
+    setSilentRevisions((current) => {
+      const next = { ...current };
+      for (const path of paths) next[path] = (next[path] ?? 0) + 1;
+      return next;
+    });
   const openResourceDialog = (edit: Edit) =>
     setResourceDialog((current) => ({
       edit,
@@ -1003,7 +1073,9 @@ export default function UpstreamPage() {
               column={column}
               filters={filters.toString()}
               revision={revision}
+              silentRevision={silentRevisions[column.path] ?? 0}
               refresh={refresh}
+              refreshColumns={refreshColumns}
               models={models}
               edit={openResourceDialog}
               siteId={siteId}

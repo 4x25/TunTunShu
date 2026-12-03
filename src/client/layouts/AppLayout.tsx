@@ -1,11 +1,14 @@
 import { Moon, Sun, Sparkles, ArrowRightFromSquare } from "@gravity-ui/icons";
 import { Button } from "@heroui/react";
+import { useState } from "react";
 import { NavLink, Outlet, Link as RouterLink } from "react-router";
 import { useTheme } from "../hooks/useTheme";
 import { logout } from "../lib/api";
+import type { UpstreamListCache } from "../pages/UpstreamPage/usePage";
 
 export default function AppLayout() {
   const { theme, toggleTheme } = useTheme();
+  const [upstreamListCache] = useState<UpstreamListCache>(() => new Map());
 
   return (
     <div className="flex min-h-dvh flex-col">
@@ -53,7 +56,7 @@ export default function AppLayout() {
         </div>
       </header>
       <main className="mx-auto w-full max-w-[1800px] flex-1 px-4 py-5">
-        <Outlet />
+        <Outlet context={upstreamListCache} />
       </main>
     </div>
   );

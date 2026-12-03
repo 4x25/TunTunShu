@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useInfiniteScroll } from "ahooks";
 import { api } from "../../lib/api";
 
@@ -34,30 +34,49 @@ export interface Row {
 }
 
 type Page = { items: Row[]; pageIndex: number; totalCount: number };
+type ListSnapshot = {
+  list: Row[];
+  pageIndex: number;
+  totalCount: number;
+  exhausted: boolean;
+  scope: string;
+};
+export type UpstreamListCache = Map<string, ListSnapshot>;
+const maxCachedLists = 64;
 
 export function usePage(
   path: string,
   query: string,
   selected: string | null,
   revision: number,
+  silentRevision: number,
+  cache: UpstreamListCache,
 ) {
   const [target, setTarget] = useState<HTMLDivElement | null>(null);
-  const [error, setError] = useState("");
-  const scope = JSON.stringify([path, query, revision]);
-  const page = useInfiniteScroll(
+  const [failure, setFailure] = useState<{ scope: string; message: string }>();
+  const request = useRef<{ signal: AbortSignal; background: boolean }>(null);
+  const currentSnapshot = useRef<ListSnapshot>(undefined);
+  const scope = JSON.stringify([path, query]);
+  const page = useInfiniteScroll<ListSnapshot>(
     async (previous) => {
+      const active = request.current;
+      if (!active || (previous && previous.scope !== scope))
+        throw new DOMException("List changed", "AbortError");
+      const cached = previous ? undefined : currentSnapshot.current;
+      active.background = !!cached;
       const params = new URLSearchParams(query);
       let index = (previous?.pageIndex ?? 0) + 1;
       const list: Row[] = [];
       let result: Page;
       do {
+        active.signal.throwIfAborted();
         params.set("pageIndex", String(index++));
-        result = await api<Page>(`/${path}?${params}`);
+        result = await api<Page>(`/${path}?${params}`, { signal: active.signal });
         list.push(...result.items);
       } while (
         !previous &&
-        selected &&
-        !list.some((item) => item.id === selected) &&
+        (result.pageIndex < (cached?.pageIndex ?? 1) ||
+          (selected && !list.some((item) => item.id === selected))) &&
         list.length < result.totalCount &&
         result.items.length
       );
@@ -71,16 +90,41 @@ export function usePage(
     },
     {
       target,
-      // Selection can guide pagination on load, but only the query determines the list.
-      reloadDeps: [scope],
+      manual: true,
       isNoMore: (data) =>
         !!data && (data.exhausted || data.pageIndex * 50 >= data.totalCount),
-      onError: (cause) =>
-        setError(cause instanceof Error ? cause.message : "加载失败"),
-      onSuccess: () => setError(""),
+      onBefore: () => setFailure(undefined),
+      onError: (cause) => {
+        if (cause.name !== "AbortError" && !request.current?.background)
+          setFailure({
+            scope,
+            message: cause instanceof Error ? cause.message : "加载失败",
+          });
+      },
     },
   );
-  const { data, loading, loadingMore, noMore, loadMore } = page;
+  const { data, loading, loadingMore, noMore, loadMore, mutate, reload } = page;
+  const snapshot = data?.scope === scope ? data : cache.get(scope);
+  const error = failure?.scope === scope ? failure.message : "";
+  useEffect(() => {
+    currentSnapshot.current = snapshot;
+  }, [snapshot]);
+  useEffect(() => {
+    if (!data) return;
+    cache.delete(data.scope);
+    cache.set(data.scope, data);
+    if (cache.size > maxCachedLists) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+  }, [cache, data]);
+  useEffect(() => {
+    const controller = new AbortController();
+    request.current = { signal: controller.signal, background: false };
+    mutate(currentSnapshot.current);
+    reload();
+    return () => controller.abort();
+  }, [cache, scope, revision, silentRevision, mutate, reload]);
   useEffect(() => {
     // History can restore a selection beyond the pages currently in memory.
     if (
@@ -95,5 +139,15 @@ export function usePage(
       loadMore();
     }
   }, [selected, scope, data, loading, loadingMore, noMore, error, loadMore]);
-  return { ...page, setTarget, error };
+  return {
+    ...page,
+    data: snapshot,
+    loading: !snapshot && !error,
+    loadingMore: data?.scope === scope && loadingMore,
+    loadMore: () => {
+      if (data?.scope === scope && !loading && !loadingMore) loadMore();
+    },
+    setTarget,
+    error,
+  };
 }

@@ -142,7 +142,7 @@ async function syncKeys(accountId: string, auth: AccountAuth) {
     auth,
     values.filter((token) => !token.key).map((token) => token.id),
   );
-  const newKeys = await db.begin(async (tx) => {
+  const { newKeys, removedKeys } = await db.begin(async (tx) => {
     const [current] = await tx<
       { access_token: string; user_id: string; origin: string }[]
     >`select a.access_token,a.user_id,s.origin from tts.accounts a join tts.sites s on s.id=a.site_id where a.id=${accountId} for update of a`;
@@ -166,10 +166,11 @@ async function syncKeys(accountId: string, auth: AccountAuth) {
       retained.push(row.id);
       if (!existingIds.has(row.id) && token.status === 1) added.push(row.id);
     }
-    await tx`delete from tts.api_keys where account_id=${accountId} and not(id=any(${retained}::bigint[]))`;
-    return added;
+    const removed =
+      await tx`delete from tts.api_keys where account_id=${accountId} and not(id=any(${retained}::bigint[]))`;
+    return { newKeys: added, removedKeys: removed.count };
   });
-  return { count: values.length, newKeys };
+  return { count: values.length, newKeys, removedKeys };
 }
 
 async function modelSync(keyId: string) {
@@ -541,15 +542,22 @@ async function accountSync(accountId: string, allModels = false) {
     })(),
     verified.then(() => syncKeys(accountId, auth)),
   ]);
-  if (result[1].status === "fulfilled") {
+  const keySync = result[1].status === "fulfilled" ? result[1].value : null;
+  // Removed keys can cascade to their models.
+  let modelsMayHaveChanged = !!keySync?.removedKeys;
+  if (keySync) {
     const keys = allModels
       ? (
           await db<
             { id: string }[]
           >`select id from tts.api_keys where account_id=${accountId} and upstream_status=1`
         ).map((row) => row.id)
-      : result[1].value.newKeys;
-    for (const key of keys) await modelSync(key).catch(() => undefined);
+      : keySync.newKeys;
+    for (const key of keys) {
+      const count = await modelSync(key).catch(() => null);
+      if (count !== null && (allModels || count > 0))
+        modelsMayHaveChanged = true;
+    }
   }
   const ok = result.every((part) => part.status === "fulfilled");
   await db`insert into tts.system_task_logs(task_type,status,site_id,account_id,message)
@@ -557,7 +565,8 @@ async function accountSync(accountId: string, allModels = false) {
   return {
     ok,
     profileOk: result[0].status === "fulfilled",
-    keys: result[1].status === "fulfilled" ? result[1].value.count : null,
+    keys: keySync?.count ?? null,
+    modelsMayHaveChanged,
   };
 }
 resources.post("/accounts/:id/sync", async (c) => {
