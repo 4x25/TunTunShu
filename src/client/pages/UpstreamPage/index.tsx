@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AlertDialog,
   Button,
@@ -38,8 +38,8 @@ import {
   Wrench,
 } from "@gravity-ui/icons";
 import { Icon } from "@iconify/react";
-import { useDebounce, useLatest } from "ahooks";
-import { useOutletContext, useSearchParams } from "react-router";
+import { useDebounceFn, useLatest } from "ahooks";
+import { useLocation, useNavigationType, useOutletContext, useSearchParams } from "react-router";
 import { scriptVersion } from "../../../shared/script";
 import { api, tokenKey } from "../../lib/api";
 import { ResourceDialog, type Edit } from "./ResourceDialog";
@@ -84,6 +84,7 @@ const columns = [
 ] as const;
 type Column = (typeof columns)[number];
 type ColumnPath = Column["path"];
+type ColumnKeyword = Column["keyword"];
 type Task = {
   total: number;
   success: number;
@@ -277,11 +278,36 @@ async function openUpstream(row: Row) {
   }
 }
 
+function ColumnSearch({ title, keyword, onChange }: {
+  title: string;
+  keyword: string;
+  onChange: (value: string) => void;
+}) {
+  const [draft, setDraft] = useState(keyword);
+  return (
+    <SearchField
+      aria-label={`搜索${title}`}
+      value={draft}
+      onChange={(value) => {
+        setDraft(value);
+        onChange(value);
+      }}
+    >
+      <SearchField.Group>
+        <SearchField.SearchIcon />
+        <SearchField.Input placeholder={`搜索${title}`} />
+        <SearchField.ClearButton />
+      </SearchField.Group>
+    </SearchField>
+  );
+}
+
 function ResourceColumn({
   column,
   filters,
   selected,
   keyword,
+  searchReset,
   search,
   pick,
   revision,
@@ -297,6 +323,7 @@ function ResourceColumn({
   filters: string;
   selected: string | null;
   keyword: string;
+  searchReset: number;
   search: (value: string) => void;
   pick: (id: string) => void;
   revision: number;
@@ -431,17 +458,12 @@ function ResourceColumn({
         )}
       </div>
       <div className="border-b border-separator px-3 pb-2">
-        <SearchField
-          aria-label={`搜索${column.title}`}
-          value={keyword}
+        <ColumnSearch
+          key={searchReset}
+          title={column.title}
+          keyword={keyword}
           onChange={search}
-        >
-          <SearchField.Group>
-            <SearchField.SearchIcon />
-            <SearchField.Input placeholder={`搜索${column.title}`} />
-            <SearchField.ClearButton />
-          </SearchField.Group>
-        </SearchField>
+        />
       </div>
       <div
         ref={page.setTarget}
@@ -472,7 +494,7 @@ function ResourceColumn({
           </div>
         )}
         {!page.loading && !page.error && !page.data?.list.length && (
-          <p className="p-4 text-sm text-muted">暂无{column.title}</p>
+          <p className="p-4 text-center text-sm text-muted">暂无{column.title}</p>
         )}
         {!page.loading &&
           page.data?.list.map((row) => {
@@ -939,6 +961,31 @@ function ResourceColumn({
 
 export default function UpstreamPage() {
   const [search, setSearch] = useSearchParams();
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const [lastLocationKey, setLastLocationKey] = useState(location.key);
+  const [searchReset, setSearchReset] = useState(0);
+  const pendingKeywords = useRef(new Map<ColumnKeyword, string>());
+  const { run: commitKeywords, cancel: cancelKeywords } = useDebounceFn(() => {
+    const next = new URLSearchParams(search);
+    for (const [keyword, value] of pendingKeywords.current) {
+      if (value) next.set(keyword, value);
+      else next.delete(keyword);
+    }
+    pendingKeywords.current.clear();
+    if (next.toString() !== search.toString()) setSearch(next, { replace: true });
+  }, { wait: 250 });
+
+  // Keep draft fields mounted during URL writes; history restores the URL's own values.
+  if (lastLocationKey !== location.key) {
+    setLastLocationKey(location.key);
+    if (navigationType === "POP" || location.state?.clearUpstreamSearch)
+      setSearchReset((current) => current + 1);
+  }
+  useLayoutEffect(() => {
+    cancelKeywords();
+    pendingKeywords.current.clear();
+  }, [searchReset, cancelKeywords]);
   const [revision, setRevision] = useState(0);
   const [silentRevisions, setSilentRevisions] = useState<
     Partial<Record<ColumnPath, number>>
@@ -966,12 +1013,6 @@ export default function UpstreamPage() {
     }));
   const closeResourceDialog = () =>
     setResourceDialog((current) => current && { ...current, isOpen: false });
-  const keywords = useDebounce(
-    columns
-      .map((column) => search.get(column.keyword)?.trim() ?? "")
-      .join("\n"),
-    { wait: 250 },
-  );
   const siteId = search.get("site"),
     accountId = search.get("account"),
     keyId = search.get("key");
@@ -1039,7 +1080,11 @@ export default function UpstreamPage() {
           <Button
             size="sm"
             variant="ghost"
-            onPress={() => setSearch({}, { replace: true })}
+            onPress={() => {
+              cancelKeywords();
+              pendingKeywords.current.clear();
+              setSearch({}, { replace: true, state: { clearUpstreamSearch: true } });
+            }}
           >
             清除筛选
           </Button>
@@ -1061,9 +1106,10 @@ export default function UpstreamPage() {
       >
         {columns.map((column, index) => {
           const filters = new URLSearchParams();
-          keywords.split("\n").forEach((value, i) => {
-            if (value) filters.set(columns[i].keyword, value);
-          });
+          for (const { keyword } of columns) {
+            const value = search.get(keyword)?.trim();
+            if (value) filters.set(keyword, value);
+          }
           if (index > 0 && siteId) filters.set("siteId", siteId);
           if (index > 1 && accountId) filters.set("accountId", accountId);
           if (index > 2 && keyId) filters.set("apiKeyId", keyId);
@@ -1082,17 +1128,11 @@ export default function UpstreamPage() {
               startBatch={(kind) => void batch(kind)}
               selected={column.selection ? search.get(column.selection) : null}
               keyword={search.get(column.keyword) ?? ""}
-              search={(value) =>
-                setSearch(
-                  (previous) => {
-                    const next = new URLSearchParams(previous);
-                    if (value) next.set(column.keyword, value);
-                    else next.delete(column.keyword);
-                    return next;
-                  },
-                  { replace: true },
-                )
-              }
+              searchReset={searchReset}
+              search={(value) => {
+                pendingKeywords.current.set(column.keyword, value);
+                commitKeywords();
+              }}
               pick={(id) =>
                 setSearch((previous) => {
                   const next = new URLSearchParams(previous);
