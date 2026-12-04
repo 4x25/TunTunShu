@@ -173,7 +173,7 @@ export function ResourceDialog({
                           isDisabled={busy}
                           onPress={() => void probe()}
                         >
-                          自动获取名称
+                          自动获取
                         </Button>
                       </InputGroup.Suffix>
                     </InputGroup>
