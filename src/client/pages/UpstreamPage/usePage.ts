@@ -10,6 +10,11 @@ export interface Row {
   origin?: string;
   remark?: string;
   site_id?: string;
+  site_name?: string;
+  account_id?: string;
+  account_name?: string;
+  api_key_id?: string;
+  api_key_name?: string;
   user_id?: string;
   quota?: string;
   used_quota?: string;

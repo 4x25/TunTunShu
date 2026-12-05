@@ -44,6 +44,7 @@ import { scriptVersion } from "../../../shared/script";
 import { api, tokenKey } from "../../lib/api";
 import { ResourceDialog, type Edit } from "./ResourceDialog";
 import { ModelDiagnosticDialog } from "./ModelDiagnosticDialog";
+import { ResourceConnections } from "./ResourceConnections";
 import { diagnosticLabels, useModelDiagnostic } from "./useModelDiagnostic";
 import brandIcons from "./endpoint-icons.json";
 import { usePage, type Row, type UpstreamListCache } from "./usePage";
@@ -409,7 +410,10 @@ function ResourceColumn({
   }
 
   return (
-    <Surface className="flex h-[calc(100dvh-11rem)] min-h-96 w-full min-w-0 shrink-0 snap-start flex-col border border-separator md:w-[calc((100%-0.75rem)/2)] xl:w-[calc((100%-2.25rem)/4)]">
+    <Surface
+      data-resource-column={column.path}
+      className="flex h-[calc(100dvh-11rem)] min-h-96 w-full min-w-0 shrink-0 snap-start flex-col border border-separator md:w-[calc((100%-0.75rem)/2)] xl:w-[calc((100%-2.25rem)/4)]"
+    >
       <div className="flex items-center justify-between gap-2 px-3 py-2">
         <h2 className="font-semibold">
           {column.title}{" "}
@@ -467,6 +471,7 @@ function ResourceColumn({
       </div>
       <div
         ref={page.setTarget}
+        data-resource-list=""
         className="min-h-0 flex-1 overflow-auto"
       >
         {page.loading && (
@@ -528,7 +533,16 @@ function ResourceColumn({
             return (
               <article
                 key={row.id}
-                className={`relative grid gap-2 border-b border-separator px-3 py-3 ${selected === row.id ? "bg-default" : ""}`}
+                data-resource-row={column.path}
+                data-resource-id={row.id}
+                data-resource-name={row.name}
+                data-site-id={row.site_id}
+                data-site-name={row.site_name}
+                data-account-id={row.account_id}
+                data-account-name={row.account_name}
+                data-api-key-id={row.api_key_id}
+                data-api-key-name={row.api_key_name}
+                className={`relative grid gap-2 border-b border-separator px-3 py-3 data-connected:bg-accent/10 data-connected:ring-1 data-connected:ring-inset data-connected:ring-accent/50 ${selected === row.id ? "bg-default" : ""}`}
               >
                 <div className="flex min-w-0 items-center gap-2">
                   {column.selection ? (
@@ -1100,55 +1114,57 @@ export default function UpstreamPage() {
             : "正在启动任务…"}
         </p>
       )}
-      <div
-        aria-label="上游资源面板，可左右滑动"
-        className="flex w-full min-w-0 snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain pb-3 [scrollbar-width:thin]"
-      >
-        {columns.map((column, index) => {
-          const filters = new URLSearchParams();
-          for (const { keyword } of columns) {
-            const value = search.get(keyword)?.trim();
-            if (value) filters.set(keyword, value);
-          }
-          if (index > 0 && siteId) filters.set("siteId", siteId);
-          if (index > 1 && accountId) filters.set("accountId", accountId);
-          if (index > 2 && keyId) filters.set("apiKeyId", keyId);
-          return (
-            <ResourceColumn
-              key={column.path}
-              column={column}
-              filters={filters.toString()}
-              revision={revision}
-              silentRevision={silentRevisions[column.path] ?? 0}
-              refresh={refresh}
-              refreshColumns={refreshColumns}
-              models={models}
-              edit={openResourceDialog}
-              siteId={siteId}
-              startBatch={(kind) => void batch(kind)}
-              selected={column.selection ? search.get(column.selection) : null}
-              keyword={search.get(column.keyword) ?? ""}
-              searchReset={searchReset}
-              search={(value) => {
-                pendingKeywords.current.set(column.keyword, value);
-                commitKeywords();
-              }}
-              pick={(id) =>
-                setSearch((previous) => {
-                  const next = new URLSearchParams(previous);
-                  if (!column.selection) return next;
-                  if (next.get(column.selection) === id)
-                    next.delete(column.selection);
-                  else next.set(column.selection, id);
-                  for (const lower of columns.slice(index + 1))
-                    if (lower.selection) next.delete(lower.selection);
-                  return next;
-                })
-              }
-            />
-          );
-        })}
-      </div>
+      <ResourceConnections>
+        <div
+          aria-label="上游资源面板，可左右滑动"
+          className="flex w-full min-w-0 snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain pb-3 [scrollbar-width:thin]"
+        >
+          {columns.map((column, index) => {
+            const filters = new URLSearchParams();
+            for (const { keyword } of columns) {
+              const value = search.get(keyword)?.trim();
+              if (value) filters.set(keyword, value);
+            }
+            if (index > 0 && siteId) filters.set("siteId", siteId);
+            if (index > 1 && accountId) filters.set("accountId", accountId);
+            if (index > 2 && keyId) filters.set("apiKeyId", keyId);
+            return (
+              <ResourceColumn
+                key={column.path}
+                column={column}
+                filters={filters.toString()}
+                revision={revision}
+                silentRevision={silentRevisions[column.path] ?? 0}
+                refresh={refresh}
+                refreshColumns={refreshColumns}
+                models={models}
+                edit={openResourceDialog}
+                siteId={siteId}
+                startBatch={(kind) => void batch(kind)}
+                selected={column.selection ? search.get(column.selection) : null}
+                keyword={search.get(column.keyword) ?? ""}
+                searchReset={searchReset}
+                search={(value) => {
+                  pendingKeywords.current.set(column.keyword, value);
+                  commitKeywords();
+                }}
+                pick={(id) =>
+                  setSearch((previous) => {
+                    const next = new URLSearchParams(previous);
+                    if (!column.selection) return next;
+                    if (next.get(column.selection) === id)
+                      next.delete(column.selection);
+                    else next.set(column.selection, id);
+                    for (const lower of columns.slice(index + 1))
+                      if (lower.selection) next.delete(lower.selection);
+                    return next;
+                  })
+                }
+              />
+            );
+          })}
+        </div>
+      </ResourceConnections>
       {resourceDialog && (
         <ResourceDialog
           key={resourceDialog.key}

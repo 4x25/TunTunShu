@@ -285,9 +285,9 @@ for (const [index, route] of names.entries()) {
       db`a.id,a.site_id,a.user_id,a.name,a.enabled,a.status,a.auth_error,a.quota,a.used_quota,a.checkin_status,a.checkin_date,a.checkin_quota,
         coalesce(a.checkin_status='checked' and a.checkin_date=${today()},false) as checked_today,
         (select message from tts.system_task_logs where account_id=a.id and task_type='account_checkin' order by id desc limit 1) as checkin_message,
-        s.origin as site_origin,s.status_data->'checkin_enabled' as site_checkin_enabled,s.status_data->'quota_per_unit' as quota_per_unit`,
-      db`k.id,k.account_id,k.name,k.status,k.upstream_status,coalesce(k.upstream_status=1,false) as enabled,case when length(k.key)>12 then left(k.key,4)||'…'||right(k.key,4) else '••••' end as masked_key`,
-      db`u.*,m.name as mapped_name,s.id as perf_site_id`,
+        s.name as site_name,s.origin as site_origin,s.status_data->'checkin_enabled' as site_checkin_enabled,s.status_data->'quota_per_unit' as quota_per_unit`,
+      db`k.id,k.account_id,a.name as account_name,a.site_id,s.name as site_name,k.name,k.status,k.upstream_status,coalesce(k.upstream_status=1,false) as enabled,case when length(k.key)>12 then left(k.key,4)||'…'||right(k.key,4) else '••••' end as masked_key`,
+      db`u.*,k.name as api_key_name,k.account_id,a.name as account_name,a.site_id,s.name as site_name,m.name as mapped_name,s.id as perf_site_id`,
     ];
     const joins = [
       db``,
