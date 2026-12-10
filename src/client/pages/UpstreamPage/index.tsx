@@ -1,4 +1,12 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   AlertDialog,
   Button,
@@ -155,6 +163,32 @@ const send = <T,>(path: string, body?: unknown, method = "POST") =>
 const message = (cause: unknown) =>
   cause instanceof Error ? cause.message : "操作失败";
 
+type TooltipTrigger = "hover" | "focus";
+const TooltipTriggerContext = createContext<TooltipTrigger>("hover");
+
+function useTooltipTrigger(): TooltipTrigger {
+  const [trigger, setTrigger] = useState<TooltipTrigger>(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return "hover";
+    return window.matchMedia("(hover: none)").matches ? "focus" : "hover";
+  });
+
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const query = window.matchMedia("(hover: none)");
+    const update = () => setTrigger(query.matches ? "focus" : "hover");
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+
+  return trigger;
+}
+
+function TouchAwareTooltip({ children }: { children: ReactNode }) {
+  const trigger = useContext(TooltipTriggerContext);
+  return <Tooltip trigger={trigger}>{children}</Tooltip>;
+}
+
 function RowAction({
   label,
   detail,
@@ -192,7 +226,7 @@ function RowAction({
   );
 
   return (
-    <Tooltip>
+    <TouchAwareTooltip>
       {disabled || pending ? (
         <Tooltip.Trigger
           role="group"
@@ -209,7 +243,7 @@ function RowAction({
         {label}
         {detail && detail !== label ? <div>{detail}</div> : null}
       </Tooltip.Content>
-    </Tooltip>
+    </TouchAwareTooltip>
   );
 }
 
@@ -225,7 +259,7 @@ function Performance({ perf }: { perf: NonNullable<Row["perf"]> }) {
     ? `成功率 ${perf.summary.success_rate}% · 延迟 ${perf.summary.avg_latency_ms} ms · 吞吐 ${perf.summary.avg_tps} t/s`
     : names[perf.state];
   return (
-    <Tooltip>
+    <TouchAwareTooltip>
       <Tooltip.Trigger
         aria-label={text}
         className="inline-flex h-4 items-end gap-1"
@@ -238,7 +272,7 @@ function Performance({ perf }: { perf: NonNullable<Row["perf"]> }) {
         ))}
       </Tooltip.Trigger>
       <Tooltip.Content>{text}</Tooltip.Content>
-    </Tooltip>
+    </TouchAwareTooltip>
   );
 }
 
@@ -619,7 +653,7 @@ function ResourceColumn({
                           onClick={(event) => event.stopPropagation()}
                         >
                           <Dropdown>
-                            <Tooltip>
+                            <TouchAwareTooltip>
                               <Button
                                 size="sm"
                               variant="ghost"
@@ -638,7 +672,7 @@ function ResourceColumn({
                               <Tooltip.Content>
                                 {endpoints[endpoint]}
                               </Tooltip.Content>
-                            </Tooltip>
+                            </TouchAwareTooltip>
                             <Dropdown.Popover placement="bottom start">
                               <Dropdown.Menu
                                 aria-label="协议类型"
@@ -1013,6 +1047,7 @@ export default function UpstreamPage() {
   const [search, setSearch] = useSearchParams();
   const location = useLocation();
   const navigationType = useNavigationType();
+  const tooltipTrigger = useTooltipTrigger();
   const [lastLocationKey, setLastLocationKey] = useState(location.key);
   const [searchReset, setSearchReset] = useState(0);
   const pendingKeywords = useRef(new Map<ColumnKeyword, string>());
@@ -1119,7 +1154,7 @@ export default function UpstreamPage() {
   }
 
   return (
-    <>
+    <TooltipTriggerContext.Provider value={tooltipTrigger}>
       <Toast.Provider />
       <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold">上游管理</h1>
@@ -1225,6 +1260,6 @@ export default function UpstreamPage() {
           }}
         />
       )}
-    </>
+    </TooltipTriggerContext.Provider>
   );
 }
