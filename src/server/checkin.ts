@@ -33,8 +33,26 @@ const stats = z.object({
     records: z.array(record).optional(),
   }),
 });
+const payload = z.object({
+  success: z.boolean(),
+  message: z.string().optional(),
+  message_key: z.string().optional(),
+});
 const disabled =
   /签到功能未启用|签到未启用|签到功能已关闭|check-in (?:feature )?is not enabled/i;
+
+function failureMessage(response: Response, body: string, auth: AccountAuth) {
+  const parsed = payload.safeParse(parseJson(body)).data;
+  const detail =
+    parsed?.message ??
+    parsed?.message_key ??
+    `HTTP ${response.status}` +
+      (body ? `：${body.replace(/\s+/g, " ").trim().slice(0, 200)}` : "");
+  const safe = auth.access_token
+    ? detail.replaceAll(auth.access_token, "[已隐藏]")
+    : detail;
+  return safe.slice(0, 300);
+}
 
 export async function checkinSnapshot(auth: AccountAuth) {
   try {
@@ -65,13 +83,7 @@ export function classifyCheckin(
   response: Response,
   body: string,
 ): "checked" | "disabled" | "manual_required" | "failed" {
-  const parsed = z
-    .object({
-      success: z.boolean(),
-      message: z.string().optional(),
-      message_key: z.string().optional(),
-    })
-    .safeParse(parseJson(body)).data;
+  const parsed = payload.safeParse(parseJson(body)).data;
   const message = parsed?.message_key ?? parsed?.message ?? "";
   if (
     response.status === 404 ||
@@ -96,7 +108,13 @@ export function classifyCheckin(
   return "failed";
 }
 
-export async function directCheckin(auth: AccountAuth) {
+export type CheckinResult = {
+  state: "checked" | "disabled" | "failed" | "manual_required";
+  record?: z.infer<typeof record>;
+  message?: string;
+};
+
+export async function directCheckin(auth: AccountAuth): Promise<CheckinResult> {
   try {
     const { response, body } = await upstream(
       auth.origin,
@@ -110,7 +128,11 @@ export async function directCheckin(auth: AccountAuth) {
       },
     );
     const state = classifyCheckin(response, body);
-    if (state === "failed" || state === "disabled") return { state };
+    if (state === "failed" || state === "disabled")
+      return {
+        state,
+        message: failureMessage(response, body, auth),
+      };
     const snapshot = await checkinSnapshot(auth);
     if (snapshot?.state === "disabled") return { state: "disabled" as const };
     if (state === "manual_required" && snapshot?.state !== "checked")
@@ -121,7 +143,10 @@ export async function directCheckin(auth: AccountAuth) {
       record: snapshot?.record ??
         data?.data ?? { checkin_date: today(), quota_awarded: null },
     };
-  } catch {
-    return { state: "failed" as const };
+  } catch (error) {
+    return {
+      state: "failed" as const,
+      message: error instanceof Error ? error.message.slice(0, 300) : "未知错误",
+    };
   }
 }

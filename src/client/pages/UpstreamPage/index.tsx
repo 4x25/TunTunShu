@@ -380,10 +380,24 @@ function ResourceColumn({
       "同步",
       async () => {
         if (isKey) {
-          const { count } = await send<{ ok: true; count: number }>(
-            `${url}/sync-models`,
-          );
-          toast.success(`成功拉取 ${count} 个模型`);
+          const label =
+            `${row.site_name ?? "未知站点"} / ${row.account_name ?? "未知账号"} / ` +
+            row.name.replace("DEFAULT - ", "");
+          try {
+            const { count, models } = await send<{
+              ok: true;
+              count: number;
+              models: string[];
+            }>(`${url}/sync-models`);
+            toast.success(`${count} 个模型拉取成功：${label}`, {
+              description: models.toSorted().join("、"),
+            });
+          } catch (cause) {
+            toast.danger(`模型拉取失败：${label}`, {
+              description: message(cause),
+              timeout: 15_000,
+            });
+          }
           return;
         }
         const operation = isSite ? "health-check" : "sync";
@@ -846,11 +860,33 @@ function ResourceColumn({
                               row,
                               "复制",
                               async () => {
-                                const { key } = await api<{ key: string }>(
-                                  `${url}/secret`,
-                                );
-                                await navigator.clipboard.writeText(key);
-                                toast.success("已复制密钥");
+                                const label =
+                                  `${row.site_name ?? "未知站点"} / ${row.account_name ?? "未知账号"} / ` +
+                                  row.name.replace("DEFAULT - ", "");
+                                let key: string | undefined;
+                                try {
+                                  key = (
+                                    await api<{ key: string }>(
+                                      `${url}/secret`,
+                                    )
+                                  ).key;
+                                  await navigator.clipboard.writeText(key);
+                                  toast.success(`密钥已复制：${label}`, {
+                                    description: key,
+                                  });
+                                } catch (cause) {
+                                  const detail = key
+                                    ? `${message(cause)}\n手动复制：${key}`
+                                    : message(cause);
+                                  toast.danger(`密钥复制失败：${label}`, {
+                                    description: (
+                                      <span className="whitespace-pre-line">
+                                        {detail}
+                                      </span>
+                                    ),
+                                    timeout: 15_000,
+                                  });
+                                }
                               },
                               null,
                             )

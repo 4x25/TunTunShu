@@ -197,12 +197,21 @@ async function modelSync(keyId: string) {
     const parsed = z
       .object({ data: z.array(z.object({ id: text })) })
       .safeParse(parseJson(body));
-    if (!response.ok || !parsed.success)
+    if (!response.ok || !parsed.success) {
+      const payload = parseJson(body);
+      const detail =
+        z.object({ message: z.string() }).safeParse(payload).data?.message ??
+        z
+          .object({ error: z.object({ message: z.string() }) })
+          .safeParse(payload).data?.error.message ??
+        z.object({ error: z.string() }).safeParse(payload).data?.error ??
+        (body ? body.replace(/\s+/g, " ").trim().slice(0, 500) : "响应为空");
       throw new UpstreamError(
         response.status,
         "model_sync",
-        "模型列表获取失败或响应不完整",
+        `HTTP ${response.status}：${detail.replaceAll(key.key, "[已隐藏]").slice(0, 600)}`,
       );
+    }
     return parsed;
   })().catch(async (error) => {
     await db.begin(async (tx) => {
@@ -228,7 +237,7 @@ async function modelSync(keyId: string) {
     await tx`insert into tts.system_task_logs(task_type,status,site_id,account_id,api_key_id,message)
       values ('api_key_model_sync','success',${key.site_id},${key.account_id},${keyId},${`models=${modelNames.length}`})`;
   });
-  return modelNames.length;
+  return { count: modelNames.length, models: modelNames.toSorted() };
 }
 
 async function detectSite(siteId: string) {
@@ -597,7 +606,7 @@ async function accountSync(accountId: string, allModels = false) {
         ).map((row) => row.id)
       : keySync.newKeys;
     for (const key of keys) {
-      const count = await modelSync(key).catch(() => null);
+      const count = (await modelSync(key).catch(() => null))?.count ?? null;
       if (count !== null && (allModels || count > 0))
         modelsMayHaveChanged = true;
     }
@@ -623,10 +632,10 @@ resources.post("/api-keys/:id/sync-models", async (c) => {
     { site_id: string }[]
   >`select a.site_id from tts.api_keys k join tts.accounts a on a.id=k.account_id where k.id=${keyId}`;
   if (!row) throw new Missing("Key 不存在");
-  return c.json({
-    ok: true,
-    count: await withSite(row.site_id, () => modelSync(keyId)),
-  });
+  const { count, models } = await withSite(row.site_id, () =>
+    modelSync(keyId),
+  );
+  return c.json({ ok: true, count, models });
 });
 resources.get("/api-keys/:id/secret", async (c) => {
   const [row] =
@@ -765,6 +774,7 @@ async function checkinAccount(accountId: string) {
           .then((value) => profile.safeParse(value).data)
           .catch(() => undefined)
       : undefined;
+  const record = result.state === "checked" ? result.record : undefined;
   const status =
     result.state === "checked"
       ? "success"
@@ -777,12 +787,15 @@ async function checkinAccount(accountId: string) {
     manual_required: "上游要求人机验证，请前往上游完成签到",
     failed: "上游签到失败",
   };
-  const message = messages[result.state];
+  const message =
+    result.state === "failed" && result.message
+      ? `上游签到失败：${result.message}`
+      : messages[result.state];
   await db.begin(async (tx) => {
     const updated =
       await tx`update tts.accounts set checkin_status=${result.state},
-      checkin_date=coalesce(${result.record?.checkin_date ?? null},checkin_date),
-      checkin_quota=case when ${result.state}::text='checked' then ${result.record?.quota_awarded ?? null} else checkin_quota end,
+      checkin_date=coalesce(${record?.checkin_date ?? null},checkin_date),
+      checkin_quota=case when ${result.state}::text='checked' then ${record?.quota_awarded ?? null} else checkin_quota end,
       quota=coalesce(${quota?.id === auth.user_id ? quota.quota : null},quota),
       used_quota=coalesce(${quota?.id === auth.user_id ? quota.used_quota : null},used_quota)
       where id=${accountId} and user_id=${auth.user_id} and access_token=${auth.access_token}`;
