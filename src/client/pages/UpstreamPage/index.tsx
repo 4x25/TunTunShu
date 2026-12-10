@@ -373,7 +373,7 @@ function ResourceColumn({
   const cache = useOutletContext<UpstreamListCache>();
   const page = usePage(column.path, filters, selected, revision, silentRevision, cache);
   const currentFilters = useLatest(filters);
-  const [busy, setBusy] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<Record<string, number>>({});
   const [remove, setRemove] = useState<Row | null>(null);
   const [loginHelp, setLoginHelp] = useState(false);
   const diagnostic = useModelDiagnostic();
@@ -381,6 +381,9 @@ function ResourceColumn({
   const isAccount = column.path === "accounts";
   const isKey = column.path === "api-keys";
   const isModel = column.path === "upstream-models";
+  const busyKey = (row: Row, label: string) => JSON.stringify([row.id, label]);
+  const isBusy = (row: Row, label: string) =>
+    (busy[busyKey(row, label)] ?? 0) > 0;
 
   async function act(
     row: Row,
@@ -388,7 +391,8 @@ function ResourceColumn({
     operation: () => Promise<unknown>,
     refreshAfter: (() => void) | null = refresh,
   ) {
-    setBusy((state) => ({ ...state, [row.id]: label }));
+    const key = busyKey(row, label);
+    setBusy((state) => ({ ...state, [key]: (state[key] ?? 0) + 1 }));
     try {
       await operation();
     } catch (cause) {
@@ -396,7 +400,9 @@ function ResourceColumn({
     } finally {
       setBusy((state) => {
         const next = { ...state };
-        delete next[row.id];
+        const count = (next[key] ?? 1) - 1;
+        if (count) next[key] = count;
+        else delete next[key];
         return next;
       });
       refreshAfter?.();
@@ -578,7 +584,7 @@ function ResourceColumn({
         {!page.loading &&
           page.data?.list.map((row) => {
             const url = `/${column.path}/${row.id}`;
-            const pending = busy[row.id];
+            const pending = (label: string) => isBusy(row, label);
             const checkin =
               row.site_checkin_enabled === false ||
               row.checkin_status === "disabled"
@@ -640,7 +646,7 @@ function ResourceColumn({
                     <Switch
                       aria-label={`${row.name} 启停`}
                       isSelected={row.enabled}
-                      isDisabled={!!pending}
+                      isDisabled={pending("启停")}
                       onChange={(enabled) =>
                         void act(row, "启停", () =>
                           send(url, { enabled }, "PATCH"),
@@ -659,7 +665,7 @@ function ResourceColumn({
                       key={`${row.id}/${row.model_id ?? ""}`}
                       aria-label="统一模型映射"
                       defaultSelectedKey={row.model_id ?? undefined}
-                      isDisabled={!!pending}
+                      isDisabled={pending("映射")}
                       onSelectionChange={(value) => {
                         if (value === "create")
                           edit({ path: "models", modelTarget: row.id });
@@ -685,7 +691,7 @@ function ResourceColumn({
                               variant="ghost"
                               slot={null}
                               isIconOnly
-                                isDisabled={!!pending}
+                                isDisabled={pending("切换端点")}
                                 aria-label={`切换协议：${endpoints[endpoint]}`}
                               >
                                 <Icon
@@ -774,7 +780,6 @@ function ResourceColumn({
                             key={kind}
                             label={diagnosticLabels[kind]}
                             separator={index > 0}
-                            disabled={!!pending}
                             onPress={() => void diagnostic.run({ id: row.id, name: row.name, kind })}
                           >
                             <Icon aria-hidden="true" />
@@ -810,9 +815,9 @@ function ResourceColumn({
                     >
                       <RowAction
                         label={isKey ? "拉取模型" : "检测"}
-                        detail={pending === "同步" ? "处理中…" : undefined}
-                        disabled={!!pending || (isKey && !row.enabled)}
-                        pending={pending === "同步"}
+                        detail={pending("同步") ? "处理中…" : undefined}
+                        disabled={isKey && !row.enabled}
+                        pending={pending("同步")}
                         onPress={() => void detect(row, url)}
                       >
                         {isKey ? (
@@ -845,8 +850,7 @@ function ResourceColumn({
                           <RowAction
                             separator
                             label="登录"
-                            disabled={!!pending}
-                            pending={pending === "登录"}
+                            pending={pending("登录")}
                             onPress={() => {
                               if (
                                 Reflect.get(
@@ -874,18 +878,17 @@ function ResourceColumn({
                               checkin === "签到" ? checkin : `签到：${checkin}`
                             }
                             detail={
-                              pending === "签到"
+                              pending("签到")
                                 ? "验证中…"
                                 : row.checked_today && row.checkin_date
                                   ? `${row.checkin_date} ${row.checkin_quota ?? ""}`.trim()
                                   : row.checkin_message
                             }
                             disabled={
-                              !!pending ||
                               checkin === "未开放" ||
                               checkin === "已签到"
                             }
-                            pending={pending === "签到"}
+                            pending={pending("签到")}
                             onPress={() =>
                               void act(
                                 row,
@@ -913,8 +916,7 @@ function ResourceColumn({
                         <RowAction
                           separator
                           label="复制密钥"
-                          disabled={!!pending}
-                          pending={pending === "复制"}
+                          pending={pending("复制")}
                           onPress={() =>
                             void act(
                               row,
@@ -958,7 +960,7 @@ function ResourceColumn({
                       <RowAction
                         separator
                         label="编辑"
-                        disabled={isKey || !!pending}
+                        disabled={isKey}
                         onPress={
                           isKey
                             ? undefined
@@ -972,7 +974,7 @@ function ResourceColumn({
                         separator
                         label="删除"
                         variant="danger-soft"
-                        disabled={isKey || !!pending}
+                        disabled={isKey}
                         onPress={isKey ? undefined : () => setRemove(row)}
                       >
                         <TrashBin aria-hidden="true" />
