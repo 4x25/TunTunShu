@@ -49,6 +49,5 @@ export function adminApi(key: string) {
       return c.json({ error: "Unauthorized" }, 401);
     await next();
   });
-  api.get("/auth/me", (c) => c.json({ authenticated: true }));
   return api;
 }

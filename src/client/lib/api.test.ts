@@ -29,7 +29,7 @@ it("clears the matching bearer on a 401", async () => {
         Response.json({ error: "Unauthorized" }, { status: 401 }),
       ),
   );
-  await expect(api("/auth/me")).rejects.toThrow("Unauthorized");
+  await expect(api("/health")).rejects.toThrow("Unauthorized");
   expect(localStorage.getItem(tokenKey)).toBeNull();
   expect(replace).toHaveBeenCalledOnce();
 });

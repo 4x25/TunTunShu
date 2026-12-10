@@ -3,11 +3,13 @@ import { adminApi } from "./auth.ts";
 
 describe("admin bearer", () => {
   it("guards direct requests and accepts the configured bearer", async () => {
-    const app = adminApi("test-key");
-    expect((await app.request("/auth/me")).status).toBe(401);
+    const app = adminApi("test-key").get("/health", (c) =>
+      c.json({ status: "ok" }),
+    );
+    expect((await app.request("/health")).status).toBe(401);
     expect(
       (
-        await app.request("/auth/me", {
+        await app.request("/health", {
           headers: { Authorization: "Bearer test-key" },
         })
       ).status,
