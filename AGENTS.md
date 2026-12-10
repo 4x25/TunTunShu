@@ -10,3 +10,9 @@
 - **图标**：优先从 `@gravity-ui/icons` 引入，缺少合适图标时使用 `@iconify/react`。禁止手写 SVG；两者都没有合适图标时，及时告知用户，由用户寻找合适的图标库。
 - **油猴脚本**：`src/userscript/` 由 `tsconfig.userscript.json` 严格类型检查，Vite 将 `main.ts` 和业务模块打成单文件 IIFE。服务端生成安装元数据和实例配置。新版 PAT 读取上游可授予的权限目录并全选；保留旧版 token 流程。以 `src/shared/script.ts` 为脚本版本的唯一来源。鉴权和免登测试使用合成响应，不调用真实上游。
 - **校验**：提交前运行 `npm run typecheck`、`npm run lint`、`npm test`、`npm run build`；测试上游写操作时使用模拟响应或经授权的独立实例。
+
+<!-- hono-cli:start -->
+## Hono CLI
+
+- Verify changes with Hono CLI instead of a browser or curl: `npx hono request <path>`, `npx hono batch -` for flows. Run `npx hono --help` first.
+<!-- hono-cli:end -->
