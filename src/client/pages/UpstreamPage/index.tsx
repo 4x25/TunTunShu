@@ -435,11 +435,27 @@ function ResourceColumn({
           return;
         }
         const operation = isSite ? "health-check" : "sync";
-        const result = await send<{
+        const label = isSite
+          ? row.name
+          : `${row.site_name ?? "未知站点"} / ${row.name}`;
+        const failureTitle = isSite
+          ? `站点检测失败：${label}`
+          : `账号检测失败：${label}`;
+        let result: {
           ok: boolean;
+          error?: string;
           keys?: number | null;
           modelsMayHaveChanged?: boolean;
-        }>(`${url}/${operation}`);
+        };
+        try {
+          result = await send(`${url}/${operation}`);
+        } catch (cause) {
+          toast.danger(failureTitle, {
+            description: message(cause),
+            timeout: 15_000,
+          });
+          return;
+        }
         if (isAccount && result.keys != null) {
           const query = new URLSearchParams(currentFilters.current);
           const matchesKey = query.has("apiKeyQ");
@@ -450,7 +466,17 @@ function ResourceColumn({
           if (matchesKey || (matchesModel && result.modelsMayHaveChanged))
             affected.push("sites");
         }
-        if (!result.ok) throw new Error("同步未全部成功");
+        if (!result.ok) {
+          toast.danger(failureTitle, {
+            description: (
+              <span className="whitespace-pre-line">
+                {result.error ?? "检测未成功，服务端未返回具体原因"}
+              </span>
+            ),
+            timeout: 15_000,
+          });
+          return;
+        }
         toast.success("操作完成");
       },
       () => refreshColumns(...affected),

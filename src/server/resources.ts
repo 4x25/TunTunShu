@@ -240,6 +240,14 @@ async function modelSync(keyId: string) {
   return { count: modelNames.length, models: modelNames.toSorted() };
 }
 
+function detectionError(error: unknown, secret?: string) {
+  const message = error instanceof Error ? error.message : String(error);
+  return (secret ? message.replaceAll(secret, "[已隐藏]") : message).slice(
+    0,
+    600,
+  );
+}
+
 async function detectSite(siteId: string) {
   const db = database();
   const [site] = await db<
@@ -249,10 +257,13 @@ async function detectSite(siteId: string) {
   const [auth] = await db<
     AccountAuth[]
   >`select ${site.origin}::text as origin,user_id,access_token from tts.accounts where site_id=${siteId} order by enabled desc,id limit 1`;
-  const [data, perf] = await Promise.all([
-    newApi(site.origin, "/api/status").catch(() => null),
+  const [probe, perf] = await Promise.all([
+    newApi(site.origin, "/api/status")
+      .then((data) => ({ data }) as const)
+      .catch((error: unknown) => ({ error }) as const),
     fetchPerf(site.origin, auth),
   ]);
+  const data = "data" in probe ? probe.data : null;
   const fields = z
     .object({
       version: z.string().optional(),
@@ -267,11 +278,16 @@ async function detectSite(siteId: string) {
     fields &&
     Object.keys(fields).filter((key) => key !== "checkin_enabled").length >= 2;
   const status = healthy ? "healthy" : "down";
+  const error = healthy
+    ? undefined
+    : "error" in probe
+      ? detectionError(probe.error)
+      : "上游状态接口未返回足够的有效信息";
   await db.begin(async (tx) => {
     await tx`update tts.sites set status=${status},status_data=${healthy ? db.json(fields) : null},perf_metrics=${db.json(perf)},last_checked_at=now() where id=${siteId} and origin=${site.origin}`;
-    await tx`insert into tts.system_task_logs(task_type,status,site_id,message) values ('site_health_check',${healthy ? "success" : "failed"},${siteId},${`perf=${perf.state}`})`;
+    await tx`insert into tts.system_task_logs(task_type,status,site_id,message) values ('site_health_check',${healthy ? "success" : "failed"},${siteId},${error ?? `perf=${perf.state}`})`;
   });
-  return { ok: !!healthy, status };
+  return { ok: !!healthy, status, error };
 }
 
 export const resources = new Hono();
@@ -612,10 +628,25 @@ async function accountSync(accountId: string, allModels = false) {
     }
   }
   const ok = result.every((part) => part.status === "fulfilled");
+  const failures = new Map<string, string[]>();
+  for (const [phase, part] of [
+    ["账号资料", result[0]],
+    ["Key 同步", result[1]],
+  ] as const) {
+    if (part.status !== "rejected") continue;
+    const detail = detectionError(part.reason, auth.access_token);
+    const phases = failures.get(detail) ?? [];
+    phases.push(phase);
+    failures.set(detail, phases);
+  }
+  const error = [...failures]
+    .map(([detail, phases]) => `${phases.join(" / ")}：${detail}`)
+    .join("\n") || undefined;
   await db`insert into tts.system_task_logs(task_type,status,site_id,account_id,message)
-    values ('account_quota_sync',${ok ? "success" : "failed"},${auth.site_id},${accountId},${`profile=${result[0].status} keys=${result[1].status}`})`;
+    values ('account_quota_sync',${ok ? "success" : "failed"},${auth.site_id},${accountId},${`profile=${result[0].status} keys=${result[1].status}${error ? `; ${error}` : ""}`})`;
   return {
     ok,
+    error,
     profileOk: result[0].status === "fulfilled",
     keys: keySync?.count ?? null,
     modelsMayHaveChanged,
