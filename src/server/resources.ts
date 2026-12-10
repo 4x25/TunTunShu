@@ -12,10 +12,12 @@ import {
   upstream,
   UpstreamError,
   type AccountAuth,
+  type AccountCredential,
 } from "./newapi.ts";
 import { checkinSnapshot, directCheckin, today } from "./checkin.ts";
 import { fetchPerf, rowPerf } from "./perf.ts";
 import { endpointTypes, fingerprintStreamType, type FingerprintEvent } from "../shared/model-diagnostics.ts";
+import { isScopedAccessToken } from "../shared/newapi.ts";
 import { loadModelTarget } from "./model-target.ts";
 import { testUpstreamModel } from "./model-test.ts";
 import { fingerprintUpstreamModel } from "./model-fingerprint.ts";
@@ -42,7 +44,7 @@ const siteForm = z.object({
 });
 const accountForm = z.object({
   siteId: id,
-  userId: id,
+  userId: id.optional(),
   accessToken: text,
   name: text.nullish(),
   enabled,
@@ -86,6 +88,7 @@ const keyStatus = z.object({ enabled: z.boolean() });
 
 class Missing extends Error {}
 class Conflict extends Error {}
+class Invalid extends Error {}
 async function json(request: Request): Promise<unknown> {
   return request.json().catch(() => null);
 }
@@ -266,6 +269,7 @@ export const resources = new Hono();
 resources.onError((error, c) => {
   if (error instanceof Missing) return c.json({ error: error.message }, 404);
   if (error instanceof Conflict) return c.json({ error: error.message }, 409);
+  if (error instanceof Invalid) return c.json({ error: error.message }, 400);
   if (error instanceof z.ZodError)
     return c.json({ error: "参数或响应格式不正确" }, 400);
   if (error instanceof UpstreamError)
@@ -401,13 +405,28 @@ resources.post("/accounts", async (c) => {
     { origin: string }[]
   >`select origin from tts.sites where id=${form.siteId}`;
   if (!site) throw new Missing("站点不存在");
+  let userId = form.userId;
+  let inferredName: string | null = null;
+  if (!userId) {
+    if (!isScopedAccessToken(form.accessToken))
+      throw new Invalid("旧版访问令牌需要填写用户 ID");
+    const identity = await accountIdentity({
+      origin: site.origin,
+      access_token: form.accessToken,
+    });
+    userId = identity.id;
+    inferredName = identity.username;
+  }
   const auth = {
     origin: site.origin,
-    user_id: form.userId,
+    user_id: userId,
     access_token: form.accessToken,
   };
   const name =
-    form.name ?? (await probeAccount(auth).catch(() => null)) ?? form.userId;
+    form.name ??
+    inferredName ??
+    (await probeAccount(auth).catch(() => null)) ??
+    userId;
   const row = await withSite(form.siteId, () =>
     db.begin(async (tx) => {
       const [locked] = await tx<
@@ -416,7 +435,7 @@ resources.post("/accounts", async (c) => {
       if (locked?.origin !== auth.origin)
         throw new Conflict("站点已变更，请重新选择后提交");
       const [row] =
-        await tx`insert into tts.accounts(site_id,user_id,access_token,name) values (${form.siteId},${form.userId},${form.accessToken},${name}) on conflict(site_id,user_id) do update set name=coalesce(${form.name ?? null},tts.accounts.name),access_token=excluded.access_token returning id`;
+        await tx`insert into tts.accounts(site_id,user_id,access_token,name) values (${form.siteId},${userId},${form.accessToken},${name}) on conflict(site_id,user_id) do update set name=coalesce(${form.name ?? null},tts.accounts.name),access_token=excluded.access_token returning id`;
       return row;
     }),
   );
@@ -434,7 +453,18 @@ resources.patch("/accounts/:id", async (c) => {
   const auth = await accountAuth(accountId);
   const row = await withSite(auth.site_id, async () => {
     const current = await accountAuth(accountId);
-    if (form.userId && form.userId !== current.user_id) {
+    let userId = form.userId;
+    if (!userId && form.accessToken) {
+      if (!isScopedAccessToken(form.accessToken))
+        throw new Invalid("旧版访问令牌需要填写用户 ID");
+      userId = (
+        await accountIdentity({
+          origin: current.origin,
+          access_token: form.accessToken,
+        })
+      ).id;
+    }
+    if (userId && userId !== current.user_id) {
       const [key] =
         await database()`select id from tts.api_keys where account_id=${accountId} limit 1`;
       if (key)
@@ -445,18 +475,18 @@ resources.patch("/accounts/:id", async (c) => {
         throw new Conflict("修改用户 ID 时请同时提供对应的访问令牌");
       await probeAccount({
         ...current,
-        user_id: form.userId,
+        user_id: userId,
         access_token: form.accessToken,
       });
     }
     const row = await patch("accounts", accountId, {
       name: form.name ?? undefined,
-      user_id: form.userId,
+      user_id: userId,
       access_token: form.accessToken,
       enabled: form.enabled,
     });
     if (
-      (form.userId && form.userId !== current.user_id) ||
+      (userId && userId !== current.user_id) ||
       (form.accessToken && form.accessToken !== current.access_token)
     ) {
       void withSite(auth.site_id, () => accountSync(accountId, true)).catch(
@@ -471,13 +501,17 @@ resources.get("/accounts/:id/credentials", async (c) =>
   c.json(await accountAuth(id.parse(c.req.param("id")))),
 );
 
-async function probeAccount(auth: AccountAuth) {
+async function accountIdentity(auth: AccountCredential) {
   const data = z
     .object({ id, username: text })
     .parse(await newApi(auth.origin, "/api/user/self", auth));
-  if (data.id !== auth.user_id)
+  if (auth.user_id && data.id !== auth.user_id)
     throw new UpstreamError(401, "token_invalid", "令牌所属用户不匹配");
-  return data.username;
+  return data;
+}
+
+async function probeAccount(auth: AccountCredential) {
+  return (await accountIdentity(auth)).username;
 }
 resources.post("/accounts/probe-name", async (c) => {
   const form = accountForm
@@ -487,6 +521,8 @@ resources.post("/accounts/probe-name", async (c) => {
     { origin: string }[]
   >`select origin from tts.sites where id=${form.siteId}`;
   if (!site) throw new Missing("站点不存在");
+  if (!form.userId && !isScopedAccessToken(form.accessToken))
+    throw new Invalid("旧版访问令牌需要填写用户 ID");
   return c.json({
     name: await probeAccount({
       origin: site.origin,
@@ -501,10 +537,16 @@ resources.post("/accounts/:id/probe-name", async (c) => {
     .pick({ userId: true, accessToken: true })
     .partial()
     .parse(await json(c.req.raw));
+  if (
+    form.accessToken &&
+    !form.userId &&
+    !isScopedAccessToken(form.accessToken)
+  )
+    throw new Invalid("旧版访问令牌需要填写用户 ID");
   return c.json({
     name: await probeAccount({
       ...auth,
-      user_id: form.userId ?? auth.user_id,
+      user_id: form.accessToken ? form.userId : auth.user_id,
       access_token: form.accessToken ?? auth.access_token,
     }),
   });

@@ -9,6 +9,7 @@ import {
   TextField,
 } from "@heroui/react";
 import { api } from "../../lib/api";
+import { isScopedAccessToken } from "../../../shared/newapi.ts";
 import type { Row } from "./usePage";
 
 export type Edit = {
@@ -40,6 +41,10 @@ export function ResourceDialog({
   const entity = { sites: "站点", accounts: "账号", models: "统一模型" }[
     edit.path
   ];
+  const requiresUserId =
+    edit.path === "accounts" &&
+    accessToken.trim() !== "" &&
+    !isScopedAccessToken(accessToken);
 
   async function handle(work: () => Promise<void>) {
     setBusy(true);
@@ -62,7 +67,7 @@ export function ResourceDialog({
             ? {
                 name: name.trim() || null,
                 siteId: edit.siteId,
-                userId,
+                ...(requiresUserId ? { userId: userId.trim() } : {}),
                 accessToken: accessToken || undefined,
               }
             : { name };
@@ -88,7 +93,7 @@ export function ResourceDialog({
             ? { origin }
             : {
                 siteId: edit.siteId,
-                userId,
+                ...(requiresUserId ? { userId: userId.trim() } : {}),
                 accessToken: accessToken || undefined,
               },
         ),
@@ -135,10 +140,6 @@ export function ResourceDialog({
                 )}
                 {edit.path === "accounts" && (
                   <>
-                    <TextField isRequired value={userId} onChange={setUserId}>
-                      <Label>用户 ID</Label>
-                      <Input variant="secondary" inputMode="numeric" />
-                    </TextField>
                     <TextField
                       isRequired={!edit.row}
                       value={accessToken}
@@ -152,6 +153,16 @@ export function ResourceDialog({
                         autoComplete="off"
                       />
                     </TextField>
+                    {requiresUserId && (
+                      <TextField
+                        isRequired
+                        value={userId}
+                        onChange={setUserId}
+                      >
+                        <Label>用户 ID</Label>
+                        <Input variant="secondary" inputMode="numeric" />
+                      </TextField>
+                    )}
                   </>
                 )}
                 <TextField

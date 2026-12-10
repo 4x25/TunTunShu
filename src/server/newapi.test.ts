@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   listTokens,
+  newApi,
   originInput,
   revealKeys,
   setUpstreamKeyEnabled,
 } from "./newapi.ts";
+import { isScopedAccessToken } from "../shared/newapi.ts";
 
 const auth = {
   origin: "https://upstream.example",
@@ -55,6 +57,28 @@ describe("new-api", () => {
       ["https://upstream.example/api/token/12/key", "POST"],
       ["https://upstream.example/api/token/12/key", "GET"],
     ]);
+  });
+
+  it("recognizes scoped tokens and rejects legacy ones", () => {
+    expect(isScopedAccessToken("nap_synthetic")).toBe(true);
+    expect(isScopedAccessToken(" nap_synthetic ")).toBe(true);
+    expect(isScopedAccessToken("legacy-token")).toBe(false);
+    expect(isScopedAccessToken("")).toBe(false);
+  });
+
+  it("only sends New-Api-User when the token requires it", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(ok({ id: 7, username: "scoped" }))
+      .mockResolvedValueOnce(ok({ id: 17, username: "legacy" }));
+    vi.stubGlobal("fetch", fetch);
+    await newApi("https://upstream.example", "/api/user/self", {
+      origin: "https://upstream.example",
+      access_token: "nap_synthetic",
+    });
+    await newApi("https://upstream.example", "/api/user/self", auth);
+    expect(fetch.mock.calls[0][1].headers.has("new-api-user")).toBe(false);
+    expect(fetch.mock.calls[1][1].headers.get("new-api-user")).toBe("17");
   });
 
   it("changes the upstream Key status and rejects a business error on HTTP 200", async () => {

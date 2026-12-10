@@ -22,6 +22,12 @@ export interface AccountAuth {
   access_token: string;
 }
 
+export type AccountCredential = {
+  origin: string;
+  user_id?: string;
+  access_token: string;
+};
+
 const envelope = z.object({
   success: z.boolean(),
   data: z.unknown().optional(),
@@ -75,14 +81,14 @@ export function parseJson(body: string): unknown {
 export async function newApi(
   origin: string,
   path: string,
-  auth?: AccountAuth,
+  auth?: AccountCredential,
   method = "GET",
   payload?: unknown,
 ) {
   const headers = new Headers({ Accept: "application/json" });
   if (auth) {
     headers.set("Authorization", `Bearer ${auth.access_token}`);
-    headers.set("New-Api-User", auth.user_id);
+    if (auth.user_id) headers.set("New-Api-User", auth.user_id);
   }
   if (payload !== undefined) headers.set("Content-Type", "application/json");
   const { response, body } = await upstream(origin, path, {
