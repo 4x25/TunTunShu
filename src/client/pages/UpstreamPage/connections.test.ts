@@ -100,6 +100,10 @@ async function render() {
   vi.mocked(api).mockClear();
 }
 
+async function frames(count: number) {
+  for (let index = 0; index < count; index += 1) await frame();
+}
+
 function resource(path: string, id: string) {
   return container.querySelector<HTMLElement>(`[data-resource-row="${path}"][data-resource-id="${id}"]`)!;
 }
@@ -215,4 +219,65 @@ it("keeps curve coordinates inside the canvas viewport while panels scroll horiz
   expect([...container.querySelectorAll("[data-connection-label]")].map((label) => label.textContent))
     .toEqual(["站点：同名站点 · 左侧", "账号：账号 A · 左侧", "API Key：密钥 A · 左侧"]);
   expect(context.bezierCurveTo.mock.calls[2][4]).toBe(6);
+});
+
+function locateButton(path: string, id: string) {
+  return resource(path, id).querySelector<HTMLElement>(`[aria-label="定位关联项：${resource(path, id).dataset.resourceName}"]`)!;
+}
+
+async function locate(path: string, id: string) {
+  const button = locateButton(path, id);
+  expect(button).not.toBeNull();
+  await act(async () => button.click());
+  await frames(24);
+}
+
+function scrolled() {
+  return paths.map((path) => {
+    const list = container.querySelector<HTMLElement>(`[data-resource-column="${path}"] [data-resource-list]`)!;
+    return [path, list.scrollTop];
+  });
+}
+
+it("adds a locate button only to the lower three columns", async () => {
+  await render();
+  expect(container.querySelectorAll('article button[aria-label^="定位关联项："]').length).toBe(6);
+  expect(resource("sites", siteId).querySelector('button[aria-label^="定位关联项："]')).toBeNull();
+  expect(resource("accounts", "20").querySelector('button[aria-label^="定位关联项："]')).not.toBeNull();
+});
+
+it("centers a row and its ancestors without selecting, connecting or scrolling sideways", async () => {
+  positions.set(`sites/${siteId}`, 200);
+  positions.set("accounts/20", 700);
+  positions.set("api-keys/30", 300);
+  positions.set("upstream-models/40", 900);
+  await render();
+  await locate("upstream-models", "40");
+  expect(scrolled()).toEqual([["sites", 0], ["accounts", 290], ["api-keys", 0], ["upstream-models", 490]]);
+  expect(router.state.location.search).toBe("");
+  expect(connected()).toEqual([]);
+  expect(context.bezierCurveTo).not.toHaveBeenCalled();
+});
+
+it("loads missing ancestor pages before centering", async () => {
+  const key = lists["api-keys"].shift()!;
+  totals["api-keys"] = 100;
+  await render();
+  vi.mocked(api).mockResolvedValueOnce({ items: [key], totalCount: 100, pageIndex: 2 });
+  await locate("upstream-models", "40");
+  expect(vi.mocked(api)).toHaveBeenCalledWith("/api-keys?pageIndex=2", { signal: expect.any(AbortSignal) });
+  expect(resource("api-keys", "30")).not.toBeNull();
+  expect(scrolled().find(([path]) => path === "api-keys")).toEqual(["api-keys", 0]);
+});
+
+it("warns once when an ancestor is still missing and centers what it found", async () => {
+  lists["api-keys"].shift();
+  totals["api-keys"] = 100;
+  positions.set("accounts/20", 500);
+  positions.set("upstream-models/40", 700);
+  await render();
+  await locate("upstream-models", "40");
+  expect(scrolled()).toEqual([["sites", 0], ["accounts", 90], ["api-keys", 0], ["upstream-models", 290]]);
+  expect(document.body.textContent).toContain("未找到关联的站点、账号、API Key");
+  expect(connected()).toEqual([]);
 });

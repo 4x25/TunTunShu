@@ -41,6 +41,7 @@ import {
   Magnifier,
   Pencil,
   Picture,
+  Target,
   TrashBin,
   TriangleExclamation,
   Wrench,
@@ -53,6 +54,7 @@ import { api, tokenKey } from "../../lib/api";
 import { ResourceDialog, type Edit } from "./ResourceDialog";
 import { ModelDiagnosticDialog } from "./ModelDiagnosticDialog";
 import { ResourceConnections } from "./ResourceConnections";
+import { useResourceLocate } from "./locate";
 import { diagnosticLabels, useModelDiagnostic } from "./useModelDiagnostic";
 import brandIcons from "./endpoint-icons.json";
 import { usePage, type Row, type UpstreamListCache } from "./usePage";
@@ -162,6 +164,36 @@ const send = <T,>(path: string, body?: unknown, method = "POST") =>
   });
 const message = (cause: unknown) =>
   cause instanceof Error ? cause.message : "操作失败";
+
+function LocateButton({ row, path }: { row: Row; path: string }) {
+  const { locate, pending } = useResourceLocate();
+  const locating = pending === `${path}/${row.id}`;
+  const label = `定位关联项：${row.name}`;
+  return (
+    <TouchAwareTooltip>
+      <Button
+        size="sm"
+        variant="ghost"
+        isIconOnly
+        className="relative z-10 size-6 shrink-0 rounded-full p-0"
+        aria-label={label}
+        isDisabled={pending !== null}
+        onPress={() =>
+          void locate({
+            path,
+            id: row.id,
+            siteId: row.site_id,
+            accountId: row.account_id,
+            apiKeyId: row.api_key_id,
+          })
+        }
+      >
+        {locating ? <Spinner size="sm" color="current" /> : <Target aria-hidden="true" />}
+      </Button>
+      <Tooltip.Content>{locating ? "定位中…" : "定位关联项"}</Tooltip.Content>
+    </TouchAwareTooltip>
+  );
+}
 
 type TooltipTrigger = "hover" | "focus";
 const TooltipTriggerContext = createContext<TooltipTrigger>("hover");
@@ -625,6 +657,7 @@ function ResourceColumn({
                 className={`relative grid gap-2 border-b border-separator px-3 py-3 data-connected:bg-accent/10 data-connected:ring-1 data-connected:ring-inset data-connected:ring-accent/50 ${selected === row.id ? "bg-default" : ""}`}
               >
                 <div className="flex min-w-0 items-center gap-2">
+                  {!isSite && <LocateButton row={row} path={column.path} />}
                   {column.selection ? (
                     <button
                       type="button"
@@ -990,6 +1023,7 @@ function ResourceColumn({
             <Button
               size="sm"
               variant="ghost"
+              data-load-more=""
               isDisabled={page.loadingMore}
               onPress={page.loadMore}
             >

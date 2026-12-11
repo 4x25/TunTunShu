@@ -1,4 +1,13 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { toast } from "@heroui/react";
+import { LocateContext, type LocateTarget, type ResourceLocate } from "./locate";
 
 const resources = [
   { path: "sites", title: "站点", id: "siteId", name: "siteName" },
@@ -9,10 +18,37 @@ const resources = [
 type Anchor = { left: number; right: number; y: number; atEdge?: boolean };
 type Marker = { id: string; text: string; left: number; top: number; width: number };
 
+function chainOf(target: LocateTarget) {
+  const index = resources.findIndex((resource) => resource.path === target.path);
+  if (index < 0) return [];
+  const ids = [target.siteId, target.accountId, target.apiKeyId];
+  const chain: { path: string; id: string }[] = [];
+  for (let step = 0; step <= index; step += 1) {
+    const id = step === index ? target.id : ids[step];
+    if (id) chain.push({ path: resources[step].path, id });
+  }
+  return chain;
+}
+
 export function ResourceConnections({ children }: { children: ReactNode }) {
   const container = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [markers, setMarkers] = useState<Marker[]>([]);
+  const locateRef = useRef<ResourceLocate["locate"] | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+  const busy = useRef(false);
+  const locate = useCallback<ResourceLocate["locate"]>(async (target) => {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(`${target.path}/${target.id}`);
+    try {
+      await locateRef.current?.(target);
+    } finally {
+      busy.current = false;
+      setPending(null);
+    }
+  }, []);
+  const value = useMemo(() => ({ locate, pending }), [locate, pending]);
 
   useEffect(() => {
     const root = container.current!;
@@ -25,12 +61,114 @@ export function ResourceConnections({ children }: { children: ReactNode }) {
     let highlighted = new Set<HTMLElement>();
     let markerSnapshot = "";
     let frame = 0;
+    let locating = 0;
     const resize = new ResizeObserver(schedule);
     const mutation = new MutationObserver(schedule);
 
     function schedule() {
       if (!frame) frame = requestAnimationFrame(paint);
     }
+
+    function rowIn(path: string, id: string) {
+      return root.querySelector<HTMLElement>(
+        `[data-resource-column="${path}"] [data-resource-row="${path}"][data-resource-id="${id}"]`,
+      );
+    }
+
+    function listIn(path: string) {
+      return root.querySelector<HTMLElement>(
+        `[data-resource-column="${path}"] [data-resource-list]`,
+      );
+    }
+
+    function loadMoreIn(list: HTMLElement) {
+      return list.querySelector<HTMLElement>(
+        '[data-load-more]:not([disabled]):not([data-disabled]):not([aria-disabled="true"])',
+      );
+    }
+
+    function isFetching(list: HTMLElement) {
+      return !!list.querySelector(
+        '[data-load-more][disabled], [data-load-more][data-disabled], [data-load-more][aria-disabled="true"], [role="status"]',
+      );
+    }
+
+    function nextFrame() {
+      return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    }
+
+    // Rows outside the loaded pages only arrive through each list's own "load more" action.
+    async function loadUntilVisible(targets: { path: string; id: string }[], signal: number) {
+      const deadline = Date.now() + 8000;
+      let progress = -1;
+      let stalled = 0;
+      while (locating === signal) {
+        const missing = targets.filter(({ path, id }) => !rowIn(path, id));
+        if (!missing.length) return [];
+        if (Date.now() >= deadline) return missing;
+        const lists = [...new Set(missing.map(({ path }) => path))]
+          .map(listIn)
+          .filter((list): list is HTMLElement => !!list);
+        if (!lists.length) return missing;
+        // A page already in flight has no button to press; wait for it to render.
+        if (lists.some(isFetching)) {
+          await nextFrame();
+          continue;
+        }
+        const buttons = lists
+          .map(loadMoreIn)
+          .filter((button): button is HTMLElement => !!button);
+        if (!buttons.length) return missing;
+        // Give up when a round of loading adds no row and exposes no further page.
+        const loaded = lists.reduce(
+          (total, list) => total + list.querySelectorAll("[data-resource-id]").length,
+          0,
+        );
+        stalled = loaded === progress ? stalled + 1 : 0;
+        if (stalled >= 2) return missing;
+        progress = loaded;
+        for (const button of buttons) button.click();
+        await nextFrame();
+      }
+      return targets.filter(({ path, id }) => !rowIn(path, id));
+    }
+
+    async function centerRows(rows: HTMLElement[], behavior: ScrollBehavior) {
+      await nextFrame();
+      for (const row of rows) {
+        const list = row.closest<HTMLElement>("[data-resource-list]");
+        if (!list) continue;
+        const rowRect = row.getBoundingClientRect();
+        const listRect = list.getBoundingClientRect();
+        const top =
+          list.scrollTop +
+          (rowRect.top - listRect.top) -
+          (list.clientHeight - rowRect.height) / 2;
+        const max = Math.max(0, list.scrollHeight - list.clientHeight);
+        list.scrollTo({ top: Math.max(0, Math.min(top, max)), behavior });
+      }
+    }
+
+    locateRef.current = async ({ path, id, siteId, accountId, apiKeyId }) => {
+      const signal = ++locating;
+      const chain = chainOf({ path, id, siteId, accountId, apiKeyId });
+      if (!chain.length) return;
+      // A stale pointer would highlight whatever row lands under the cursor after scrolling.
+      pointer = null;
+      schedule();
+      const missing = await loadUntilVisible(chain, signal);
+      if (locating !== signal) return;
+      const rows = chain
+        .map(({ path, id }) => rowIn(path, id))
+        .filter((row): row is HTMLElement => !!row);
+      const reduce =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      await centerRows(rows, reduce ? "auto" : "smooth");
+      if (locating !== signal) return;
+      if (missing.length) toast.info("未找到关联的站点、账号、API Key");
+      schedule();
+    };
 
     function paint() {
       frame = 0;
@@ -204,6 +342,8 @@ export function ResourceConnections({ children }: { children: ReactNode }) {
     window.addEventListener("resize", schedule);
     window.addEventListener("blur", clearPointer);
     return () => {
+      locating += 1;
+      locateRef.current = null;
       cancelAnimationFrame(frame);
       resize.disconnect();
       mutation.disconnect();
@@ -219,21 +359,23 @@ export function ResourceConnections({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <div ref={container} className="relative isolate overflow-hidden">
-      {children}
-      <canvas ref={canvas} aria-hidden="true" className="pointer-events-none absolute inset-0 z-20 h-full w-full" />
-      <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
-        {markers.map((marker) => (
-          <span
-            key={marker.id}
-            data-connection-label={marker.id}
-            className="absolute truncate rounded-md border border-accent/50 bg-surface px-2 py-1 text-xs text-accent shadow-sm"
-            style={{ left: marker.left, top: marker.top, maxWidth: marker.width }}
-          >
-            {marker.text}
-          </span>
-        ))}
+    <LocateContext.Provider value={value}>
+      <div ref={container} className="relative isolate overflow-hidden">
+        {children}
+        <canvas ref={canvas} aria-hidden="true" className="pointer-events-none absolute inset-0 z-20 h-full w-full" />
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+          {markers.map((marker) => (
+            <span
+              key={marker.id}
+              data-connection-label={marker.id}
+              className="absolute truncate rounded-md border border-accent/50 bg-surface px-2 py-1 text-xs text-accent shadow-sm"
+              style={{ left: marker.left, top: marker.top, maxWidth: marker.width }}
+            >
+              {marker.text}
+            </span>
+          ))}
+        </div>
       </div>
-    </div>
+    </LocateContext.Provider>
   );
 }
