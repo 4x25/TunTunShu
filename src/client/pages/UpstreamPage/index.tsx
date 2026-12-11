@@ -54,7 +54,7 @@ import { api, tokenKey } from "../../lib/api";
 import { ResourceDialog, type Edit } from "./ResourceDialog";
 import { ModelDiagnosticDialog } from "./ModelDiagnosticDialog";
 import { ResourceConnections } from "./ResourceConnections";
-import { useResourceLocate } from "./locate";
+import { useResourceLocate, type ResourcePath } from "./locate";
 import { diagnosticLabels, useModelDiagnostic } from "./useModelDiagnostic";
 import brandIcons from "./endpoint-icons.json";
 import { usePage, type Row, type UpstreamListCache } from "./usePage";
@@ -165,31 +165,49 @@ const send = <T,>(path: string, body?: unknown, method = "POST") =>
 const message = (cause: unknown) =>
   cause instanceof Error ? cause.message : "操作失败";
 
-function LocateButton({ row, path }: { row: Row; path: string }) {
+function LocateButton({ row, path }: { row: Row; path: ResourcePath }) {
   const { locate, pending } = useResourceLocate();
   const locating = pending === `${path}/${row.id}`;
+  const locked = pending !== null && !locating;
   const label = `定位关联项：${row.name}`;
+  const button = (
+    <Button
+      size="sm"
+      variant="ghost"
+      isIconOnly
+      className="size-6 shrink-0 rounded-full p-0"
+      aria-label={label}
+      data-locate=""
+      isPending={locating}
+      isDisabled={locked}
+      onPress={() =>
+        void locate({
+          path,
+          id: row.id,
+          siteId: row.site_id,
+          accountId: row.account_id,
+          apiKeyId: row.api_key_id,
+        })
+      }
+    >
+      <Target aria-hidden="true" />
+    </Button>
+  );
+
   return (
     <TouchAwareTooltip>
-      <Button
-        size="sm"
-        variant="ghost"
-        isIconOnly
-        className="relative z-10 size-6 shrink-0 rounded-full p-0"
-        aria-label={label}
-        isDisabled={pending !== null}
-        onPress={() =>
-          void locate({
-            path,
-            id: row.id,
-            siteId: row.site_id,
-            accountId: row.account_id,
-            apiKeyId: row.api_key_id,
-          })
-        }
-      >
-        {locating ? <Spinner size="sm" color="current" /> : <Target aria-hidden="true" />}
-      </Button>
+      {locked ? (
+        <Tooltip.Trigger
+          role="group"
+          tabIndex={0}
+          aria-label={label}
+          className="inline-flex [&>.button]:rounded-full"
+        >
+          {button}
+        </Tooltip.Trigger>
+      ) : (
+        <span className="relative z-10 flex shrink-0">{button}</span>
+      )}
       <Tooltip.Content>{locating ? "定位中…" : "定位关联项"}</Tooltip.Content>
     </TouchAwareTooltip>
   );
@@ -404,6 +422,7 @@ function ResourceColumn({
 }) {
   const cache = useOutletContext<UpstreamListCache>();
   const page = usePage(column.path, filters, selected, revision, silentRevision, cache);
+  const { register } = useResourceLocate();
   const currentFilters = useLatest(filters);
   const [busy, setBusy] = useState<Record<string, number>>({});
   const [remove, setRemove] = useState<Row | null>(null);
@@ -416,6 +435,15 @@ function ResourceColumn({
   const busyKey = (row: Row, label: string) => JSON.stringify([row.id, label]);
   const isBusy = (row: Row, label: string) =>
     (busy[busyKey(row, label)] ?? 0) > 0;
+  // Expose the column's real request state so the locator never has to infer it from the DOM.
+  const listState = useRef(page.state);
+  useEffect(() => {
+    listState.current = page.state;
+  });
+  useEffect(() => {
+    register(column.path, listState);
+    return () => register(column.path, null);
+  }, [column.path, register]);
 
   async function act(
     row: Row,

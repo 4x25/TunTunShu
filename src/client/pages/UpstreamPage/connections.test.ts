@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { toast } from "@heroui/react";
 import { api } from "../../lib/api";
 import UpstreamPage from "./index";
 import type { Row } from "./usePage";
@@ -21,6 +22,8 @@ let totals: Record<string, number>;
 let positions: Map<string, number>;
 let horizontalOffset: number;
 let viewportWidth: number;
+let toastInfo: ReturnType<typeof vi.spyOn>;
+let toastDanger: ReturnType<typeof vi.spyOn>;
 let context: { bezierCurveTo: ReturnType<typeof vi.fn>; clearRect: ReturnType<typeof vi.fn> };
 
 beforeEach(() => {
@@ -74,6 +77,8 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
+  toastInfo = vi.spyOn(toast, "info").mockImplementation(() => "");
+  toastDanger = vi.spyOn(toast, "danger").mockImplementation(() => "");
   router = createMemoryRouter([
     { element: createElement(Outlet, { context: new Map() }), children: [
       { path: "/upstream", element: createElement(UpstreamPage) },
@@ -85,6 +90,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   router.dispose();
   container.remove();
+  toast.clear();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -98,10 +104,6 @@ async function render() {
   await act(async () => root.render(createElement(RouterProvider, { router })));
   await frame();
   vi.mocked(api).mockClear();
-}
-
-async function frames(count: number) {
-  for (let index = 0; index < count; index += 1) await frame();
 }
 
 function resource(path: string, id: string) {
@@ -222,14 +224,19 @@ it("keeps curve coordinates inside the canvas viewport while panels scroll horiz
 });
 
 function locateButton(path: string, id: string) {
-  return resource(path, id).querySelector<HTMLElement>(`[aria-label="定位关联项：${resource(path, id).dataset.resourceName}"]`)!;
+  return resource(path, id).querySelector<HTMLElement>("[data-locate]")!;
 }
 
 async function locate(path: string, id: string) {
   const button = locateButton(path, id);
   expect(button).not.toBeNull();
   await act(async () => button.click());
-  await frames(24);
+  // Walk frames until the locator releases the buttons instead of guessing a frame count.
+  for (let index = 0; index < 60; index += 1) {
+    if (!container.querySelector("[data-locate][aria-disabled=true], [data-locate][data-pending=true]"))
+      break;
+    await frame();
+  }
 }
 
 function scrolled() {
@@ -241,9 +248,9 @@ function scrolled() {
 
 it("adds a locate button only to the lower three columns", async () => {
   await render();
-  expect(container.querySelectorAll('article button[aria-label^="定位关联项："]').length).toBe(6);
-  expect(resource("sites", siteId).querySelector('button[aria-label^="定位关联项："]')).toBeNull();
-  expect(resource("accounts", "20").querySelector('button[aria-label^="定位关联项："]')).not.toBeNull();
+  expect(container.querySelectorAll("article [data-locate]").length).toBe(6);
+  expect(resource("sites", siteId).querySelector("[data-locate]")).toBeNull();
+  expect(resource("accounts", "20").querySelector("[data-locate]")).not.toBeNull();
 });
 
 it("centers a row and its ancestors without selecting, connecting or scrolling sideways", async () => {
@@ -252,8 +259,22 @@ it("centers a row and its ancestors without selecting, connecting or scrolling s
   positions.set("api-keys/30", 300);
   positions.set("upstream-models/40", 900);
   await render();
+  const panels = container.querySelector<HTMLElement>('[aria-label="上游资源面板，可左右滑动"]')!;
+  panels.scrollLeft = 120;
+  // Stub the lists themselves so the collected options prove no horizontal target is set.
+  const listScrolls: ScrollToOptions[] = [];
+  for (const list of container.querySelectorAll<HTMLElement>("[data-resource-list]")) {
+    list.scrollTo = (options?: ScrollToOptions | number, y?: number) => {
+      const value = typeof options === "number" ? { left: options, top: y } : (options ?? {});
+      listScrolls.push(value);
+      list.scrollTop = value.top ?? 0;
+    };
+  }
   await locate("upstream-models", "40");
   expect(scrolled()).toEqual([["sites", 0], ["accounts", 290], ["api-keys", 0], ["upstream-models", 490]]);
+  expect(panels.scrollLeft).toBe(120);
+  expect(listScrolls).toHaveLength(4);
+  expect(listScrolls.every((options) => options.left === undefined)).toBe(true);
   expect(router.state.location.search).toBe("");
   expect(connected()).toEqual([]);
   expect(context.bezierCurveTo).not.toHaveBeenCalled();
@@ -262,22 +283,70 @@ it("centers a row and its ancestors without selecting, connecting or scrolling s
 it("loads missing ancestor pages before centering", async () => {
   const key = lists["api-keys"].shift()!;
   totals["api-keys"] = 100;
+  positions.set("api-keys/30", 800);
   await render();
   vi.mocked(api).mockResolvedValueOnce({ items: [key], totalCount: 100, pageIndex: 2 });
+  vi.mocked(api).mockClear();
   await locate("upstream-models", "40");
-  expect(vi.mocked(api)).toHaveBeenCalledWith("/api-keys?pageIndex=2", { signal: expect.any(AbortSignal) });
+  expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(["/api-keys?pageIndex=2"]);
   expect(resource("api-keys", "30")).not.toBeNull();
-  expect(scrolled().find(([path]) => path === "api-keys")).toEqual(["api-keys", 0]);
+  expect(scrolled().find(([path]) => path === "api-keys")).toEqual(["api-keys", 390]);
 });
 
-it("warns once when an ancestor is still missing and centers what it found", async () => {
+it("keeps paging while the wanted ancestor is deeper than the next page", async () => {
+  const key = lists["api-keys"].shift()!;
+  const later = { ...key, id: "32", name: "密钥 C" };
+  totals["api-keys"] = 150;
+  positions.set("api-keys/30", 700);
+  await render();
+  vi.mocked(api)
+    .mockResolvedValueOnce({ items: [later], totalCount: 150, pageIndex: 2 })
+    .mockResolvedValueOnce({ items: [key], totalCount: 150, pageIndex: 3 });
+  vi.mocked(api).mockClear();
+  await locate("upstream-models", "40");
+  expect(vi.mocked(api).mock.calls.map(([path]) => path))
+    .toEqual(["/api-keys?pageIndex=2", "/api-keys?pageIndex=3"]);
+  expect(resource("api-keys", "30")).not.toBeNull();
+  expect(scrolled().find(([path]) => path === "api-keys")).toEqual(["api-keys", 290]);
+});
+
+it("warns once when an ancestor is missing and centers what it found", async () => {
   lists["api-keys"].shift();
   totals["api-keys"] = 100;
   positions.set("accounts/20", 500);
   positions.set("upstream-models/40", 700);
   await render();
+  vi.mocked(api).mockClear();
   await locate("upstream-models", "40");
   expect(scrolled()).toEqual([["sites", 0], ["accounts", 90], ["api-keys", 0], ["upstream-models", 290]]);
-  expect(document.body.textContent).toContain("未找到关联的站点、账号、API Key");
+  expect(toastInfo).toHaveBeenCalledTimes(1);
+  expect(toastInfo).toHaveBeenCalledWith("未找到关联的站点、账号、API Key");
+  expect(toastDanger).not.toHaveBeenCalled();
+  // Only the single appended page can be requested; a missing total never loops forever.
+  expect(vi.mocked(api).mock.calls.filter(([path]) => path.startsWith("/api-keys?"))).toHaveLength(1);
   expect(connected()).toEqual([]);
+});
+
+it("reports a failed page load instead of claiming the rows do not exist", async () => {
+  lists["api-keys"].shift();
+  totals["api-keys"] = 100;
+  await render();
+  vi.mocked(api).mockRejectedValueOnce(new Error("网络中断"));
+  vi.mocked(api).mockClear();
+  await locate("upstream-models", "40");
+  expect(toastDanger).toHaveBeenCalledTimes(1);
+  expect(toastDanger.mock.calls[0][0]).toContain("网络中断");
+  expect(toastInfo).not.toHaveBeenCalled();
+});
+
+it("survives an in-row spinner while locating", async () => {
+  const spinner = document.createElement("span");
+  spinner.setAttribute("role", "status");
+  await render();
+  resource("sites", siteId).append(spinner);
+  vi.mocked(api).mockClear();
+  await locate("upstream-models", "40");
+  expect(toastInfo).not.toHaveBeenCalled();
+  expect(toastDanger).not.toHaveBeenCalled();
+  expect(scrolled().some(([path]) => path === "sites")).toBe(true);
 });

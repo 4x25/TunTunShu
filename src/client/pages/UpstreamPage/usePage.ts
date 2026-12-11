@@ -108,7 +108,7 @@ export function usePage(
       },
     },
   );
-  const { data, loading, loadingMore, noMore, loadMore, mutate, reload } = page;
+  const { data, loading, loadingMore, noMore, loadMore, loadMoreAsync, mutate, reload } = page;
   const snapshot = data?.scope === scope ? data : cache.get(scope);
   const error = failure?.scope === scope ? failure.message : "";
   useEffect(() => {
@@ -151,6 +151,16 @@ export function usePage(
     loadingMore: data?.scope === scope && loadingMore,
     loadMore: () => {
       if (data?.scope === scope && !loading && !loadingMore) loadMore();
+    },
+    // The locator drives pagination itself, so it needs the real request state and a promise.
+    state: {
+      busy: loading || loadingMore,
+      noMore,
+      error,
+      loadMore: async () => {
+        if (loading || loadingMore || noMore) return;
+        await loadMoreAsync();
+      },
     },
     setTarget,
     error,

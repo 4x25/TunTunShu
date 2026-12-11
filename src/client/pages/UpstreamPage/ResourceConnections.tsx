@@ -7,7 +7,13 @@ import {
   useState,
 } from "react";
 import { toast } from "@heroui/react";
-import { LocateContext, type LocateTarget, type ResourceLocate } from "./locate";
+import {
+  chainOf,
+  LocateContext,
+  type ListHandle,
+  type ResourceLocate,
+  type ResourcePath,
+} from "./locate";
 
 const resources = [
   { path: "sites", title: "站点", id: "siteId", name: "siteName" },
@@ -18,25 +24,18 @@ const resources = [
 type Anchor = { left: number; right: number; y: number; atEdge?: boolean };
 type Marker = { id: string; text: string; left: number; top: number; width: number };
 
-function chainOf(target: LocateTarget) {
-  const index = resources.findIndex((resource) => resource.path === target.path);
-  if (index < 0) return [];
-  const ids = [target.siteId, target.accountId, target.apiKeyId];
-  const chain: { path: string; id: string }[] = [];
-  for (let step = 0; step <= index; step += 1) {
-    const id = step === index ? target.id : ids[step];
-    if (id) chain.push({ path: resources[step].path, id });
-  }
-  return chain;
-}
-
 export function ResourceConnections({ children }: { children: ReactNode }) {
   const container = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [markers, setMarkers] = useState<Marker[]>([]);
   const locateRef = useRef<ResourceLocate["locate"] | null>(null);
+  const handles = useRef(new Map<ResourcePath, ListHandle>());
   const [pending, setPending] = useState<string | null>(null);
   const busy = useRef(false);
+  const register = useCallback<ResourceLocate["register"]>((path, handle) => {
+    if (handle) handles.current.set(path, handle);
+    else handles.current.delete(path);
+  }, []);
   const locate = useCallback<ResourceLocate["locate"]>(async (target) => {
     if (busy.current) return;
     busy.current = true;
@@ -48,7 +47,10 @@ export function ResourceConnections({ children }: { children: ReactNode }) {
       setPending(null);
     }
   }, []);
-  const value = useMemo(() => ({ locate, pending }), [locate, pending]);
+  const value = useMemo(
+    () => ({ locate, pending, register }),
+    [locate, pending, register],
+  );
 
   useEffect(() => {
     const root = container.current!;
@@ -62,6 +64,7 @@ export function ResourceConnections({ children }: { children: ReactNode }) {
     let markerSnapshot = "";
     let frame = 0;
     let locating = 0;
+    let locateActive = false;
     const resize = new ResizeObserver(schedule);
     const mutation = new MutationObserver(schedule);
 
@@ -69,27 +72,9 @@ export function ResourceConnections({ children }: { children: ReactNode }) {
       if (!frame) frame = requestAnimationFrame(paint);
     }
 
-    function rowIn(path: string, id: string) {
+    function rowIn(path: ResourcePath, id: string) {
       return root.querySelector<HTMLElement>(
         `[data-resource-column="${path}"] [data-resource-row="${path}"][data-resource-id="${id}"]`,
-      );
-    }
-
-    function listIn(path: string) {
-      return root.querySelector<HTMLElement>(
-        `[data-resource-column="${path}"] [data-resource-list]`,
-      );
-    }
-
-    function loadMoreIn(list: HTMLElement) {
-      return list.querySelector<HTMLElement>(
-        '[data-load-more]:not([disabled]):not([data-disabled]):not([aria-disabled="true"])',
-      );
-    }
-
-    function isFetching(list: HTMLElement) {
-      return !!list.querySelector(
-        '[data-load-more][disabled], [data-load-more][data-disabled], [data-load-more][aria-disabled="true"], [role="status"]',
       );
     }
 
@@ -97,40 +82,42 @@ export function ResourceConnections({ children }: { children: ReactNode }) {
       return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     }
 
-    // Rows outside the loaded pages only arrive through each list's own "load more" action.
-    async function loadUntilVisible(targets: { path: string; id: string }[], signal: number) {
+    // Rows outside the loaded pages only arrive through the column's own pagination.
+    async function loadUntilVisible(targets: { path: ResourcePath; id: string }[], signal: number) {
       const deadline = Date.now() + 8000;
-      let progress = -1;
-      let stalled = 0;
-      while (locating === signal) {
+      while (locating === signal && Date.now() < deadline) {
         const missing = targets.filter(({ path, id }) => !rowIn(path, id));
-        if (!missing.length) return [];
-        if (Date.now() >= deadline) return missing;
-        const lists = [...new Set(missing.map(({ path }) => path))]
-          .map(listIn)
-          .filter((list): list is HTMLElement => !!list);
-        if (!lists.length) return missing;
-        // A page already in flight has no button to press; wait for it to render.
-        if (lists.some(isFetching)) {
+        if (!missing.length) return { missing };
+        const states = [...new Set(missing.map(({ path }) => path))]
+          .map((path) => [path, handles.current.get(path)] as const)
+          .filter((entry): entry is [ResourcePath, ListHandle] => !!entry[1]);
+        if (!states.length) return { missing };
+        const failed = states.find(([, handle]) => handle.current.error);
+        if (failed) return { missing, error: failed[1].current.error };
+        // A request already in flight will render more rows on its own.
+        if (states.some(([, handle]) => handle.current.busy)) {
           await nextFrame();
           continue;
         }
-        const buttons = lists
-          .map(loadMoreIn)
-          .filter((button): button is HTMLElement => !!button);
-        if (!buttons.length) return missing;
-        // Give up when a round of loading adds no row and exposes no further page.
-        const loaded = lists.reduce(
-          (total, list) => total + list.querySelectorAll("[data-resource-id]").length,
-          0,
+        const pageable = states.filter(([, handle]) => !handle.current.noMore);
+        if (!pageable.length) return { missing };
+        const results = await Promise.allSettled(
+          pageable.map(([, handle]) => handle.current.loadMore()),
         );
-        stalled = loaded === progress ? stalled + 1 : 0;
-        if (stalled >= 2) return missing;
-        progress = loaded;
-        for (const button of buttons) button.click();
+        const rejection = results.find(
+          (result): result is PromiseRejectedResult => result.status === "rejected",
+        );
+        if (rejection)
+          return {
+            missing,
+            error:
+              rejection.reason instanceof Error
+                ? rejection.reason.message
+                : "加载失败",
+          };
         await nextFrame();
       }
-      return targets.filter(({ path, id }) => !rowIn(path, id));
+      return { missing: targets.filter(({ path, id }) => !rowIn(path, id)) };
     }
 
     async function centerRows(rows: HTMLElement[], behavior: ScrollBehavior) {
@@ -153,21 +140,28 @@ export function ResourceConnections({ children }: { children: ReactNode }) {
       const signal = ++locating;
       const chain = chainOf({ path, id, siteId, accountId, apiKeyId });
       if (!chain.length) return;
-      // A stale pointer would highlight whatever row lands under the cursor after scrolling.
-      pointer = null;
-      schedule();
-      const missing = await loadUntilVisible(chain, signal);
-      if (locating !== signal) return;
-      const rows = chain
-        .map(({ path, id }) => rowIn(path, id))
-        .filter((row): row is HTMLElement => !!row);
-      const reduce =
-        typeof window.matchMedia === "function" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      await centerRows(rows, reduce ? "auto" : "smooth");
-      if (locating !== signal) return;
-      if (missing.length) toast.info("未找到关联的站点、账号、API Key");
-      schedule();
+      locateActive = true;
+      try {
+        // A stale pointer would highlight whatever row lands under the cursor after scrolling.
+        pointer = null;
+        schedule();
+        const { missing, error } = await loadUntilVisible(chain, signal);
+        if (locating !== signal) return;
+        const rows = chain
+          .map(({ path, id }) => rowIn(path, id))
+          .filter((row): row is HTMLElement => !!row);
+        const reduce =
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        await centerRows(rows, reduce ? "auto" : "smooth");
+        if (locating !== signal) return;
+        if (error) toast.danger(`关联项加载失败：${error}`);
+        else if (missing.length) toast.info("未找到关联的站点、账号、API Key");
+      } finally {
+        pointer = null;
+        locateActive = false;
+        schedule();
+      }
     };
 
     function paint() {
@@ -314,6 +308,8 @@ export function ResourceConnections({ children }: { children: ReactNode }) {
         clearPointer();
         return;
       }
+      // Scrolling under a resting cursor would otherwise re-target the chain mid-locate.
+      if (locateActive) return;
       pointer = { x: event.clientX, y: event.clientY };
       schedule();
     }
