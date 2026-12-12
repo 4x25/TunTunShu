@@ -39,10 +39,11 @@ export default defineConfig(({ mode }) => {
       babel({ presets: [reactCompilerPreset()] }),
       devServer({
         entry: "src/server/dev.ts",
-        // Vite owns source modules, internal endpoints and public assets.
+        injectClientScript: false,
+        // Hono handles gateway URLs with dots/extensions and public-file fallback;
+        // Vite owns source modules and internal endpoints.
         exclude: [
           /^\/(?:src\/|@|node_modules\/)/,
-          /^\/(?!api(?:\/|$)|tuntunshu\.user\.js(?:\?|$))[^?]*\.[^/?]+(?:\?.*)?$/,
         ],
       }),
     ],

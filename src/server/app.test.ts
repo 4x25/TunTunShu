@@ -1,0 +1,169 @@
+import { afterEach, expect, test, vi } from "vitest";
+import { createApp } from "./app.ts";
+
+const query = vi.hoisted(() => vi.fn());
+vi.mock("./db/client.ts", () => ({ database: () => query }));
+vi.mock("./env.ts", () => ({ readEnv: () => ({ AUTH_KEY: "test-admin" }) }));
+
+const upstreamFetch = vi.fn<typeof fetch>();
+
+function app(dev = false) {
+  vi.stubEnv("AUTH_KEY", "test-admin");
+  vi.stubGlobal("fetch", upstreamFetch);
+  return createApp(
+    { script: "/assets/index.js", styles: [], dev },
+    async () => "console.log('synthetic-userscript');",
+  );
+}
+
+afterEach(() => {
+  query.mockReset();
+  upstreamFetch.mockReset();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+test("管理模型接口优先于网关端点匹配，整个 /api 命名空间保留管理鉴权", async () => {
+  const server = app();
+  expect((await server.request("/api/models")).status).toBe(401);
+  expect((await server.request("/api/models", {
+    headers: { Authorization: "Bearer synthetic-upstream-key" },
+  })).status).toBe(401);
+  expect(query).not.toHaveBeenCalled();
+
+  const models = [{ id: "9223372036854775806", name: "mapped-model", enabled: true }];
+  query.mockResolvedValueOnce(models);
+  const headers = { Authorization: "Bearer test-admin" };
+  const response = await server.request("/api/models", { headers });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual(models);
+  expect(response.headers.get("x-request-id")).toBeNull();
+  expect(response.headers.get("access-control-allow-origin")).toBeNull();
+
+  const missing = await server.request("/api/videos/missing", { headers });
+  expect(missing.status).toBe(404);
+  expect(await missing.text()).toBe("404 Not Found");
+  expect(upstreamFetch).not.toHaveBeenCalled();
+});
+
+test("首页、跳转和油猴脚本由主应用处理", async () => {
+  const server = app();
+  const home = await server.request("/");
+  expect(home.status).toBe(200);
+  expect(await home.text()).toContain('<script type="module" src="/assets/index.js">');
+  expect((await server.request("/login")).headers.get("location")).toBe("/#/login");
+  expect((await server.request("/upstream?site=1")).headers.get("location"))
+    .toBe("/#/upstream?site=1");
+  expect((await server.request("/tuntunshu.user.js")).status).toBe(403);
+  const script = await server.request("/tuntunshu.user.js?key=test-admin");
+  expect(script.status).toBe(200);
+  expect(await script.text()).toContain("synthetic-userscript");
+  expect((await server.request("/unrelated/path")).status).toBe(404);
+  expect(upstreamFetch).not.toHaveBeenCalled();
+});
+
+test.each(["inception", "ifm", "agnes"])("/%s/v1/models 交给网关并提供 CORS", async (provider) => {
+  const response = await app().request(`/${provider}/v1/models`);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ object: "list", data: expect.any(Array) });
+  expect(response.headers.get("x-request-id")).toMatch(/^gw-/);
+  expect(response.headers.get("access-control-allow-origin")).toBe("*");
+  expect(query).not.toHaveBeenCalled();
+  expect(upstreamFetch).not.toHaveBeenCalled();
+});
+
+test("自定义上游 URL、凭据和流式响应经过网关适配", async () => {
+  const server = app();
+  const completion = {
+    id: "chatcmpl-synthetic",
+    choices: [{ index: 0, message: { role: "assistant", content: "hello" }, finish_reason: "stop" }],
+  };
+  upstreamFetch.mockResolvedValueOnce(Response.json(completion));
+  const response = await server.request("/ifm/https://upstream.example/custom/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-api-key": "synthetic-upstream-key" },
+    body: JSON.stringify({
+      model: "IFM/K2-Horizon-375B-A23B",
+      messages: [{ role: "developer", content: "Reply hello." }],
+      stream: true,
+    }),
+  });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toContain("text/event-stream");
+  const events = await response.text();
+  expect(events).toContain('"content":"hello"');
+  expect(events).toContain("data: [DONE]");
+  expect(upstreamFetch).toHaveBeenCalledTimes(1);
+  const [url, init] = upstreamFetch.mock.calls[0];
+  expect(url).toBe("https://upstream.example/custom/chat/completions");
+  expect(new Headers(init?.headers).get("authorization")).toBe("Bearer synthetic-upstream-key");
+  expect(JSON.parse(String(init?.body)).messages).toEqual([{ role: "system", content: "Reply hello." }]);
+});
+
+test("预检与结构化错误由网关处理", async () => {
+  const server = app();
+  const preflight = await server.request("/agnes/v1/images/edits", {
+    method: "OPTIONS",
+    headers: { Origin: "https://client.example", "Access-Control-Request-Method": "POST" },
+  });
+  expect(preflight.status).toBe(204);
+  expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
+  const method = await server.request("/agnes/v1/chat/completions");
+  expect(method.status).toBe(405);
+  expect(method.headers.get("allow")).toContain("POST");
+  expect(await method.json()).toMatchObject({ error: { code: "method_not_allowed" } });
+  const unknown = await server.request("/unknown-provider/v1/models");
+  expect(unknown.status).toBe(404);
+  expect(await unknown.json()).toMatchObject({ error: { code: "unknown_provider" } });
+  expect(upstreamFetch).not.toHaveBeenCalled();
+});
+
+test("/_ 任意路径、文件后缀和 OPTIONS 原样转发", async () => {
+  const server = app();
+  upstreamFetch.mockResolvedValueOnce(new Response("synthetic-media", {
+    status: 206,
+    headers: { "content-type": "video/mp4", "content-range": "bytes 0-14/30" },
+  }));
+  const path = "/_/https://media.example/video.mp4?download=1";
+  const response = await server.request(path, { headers: { Range: "bytes=0-14" } });
+  expect(response.status).toBe(206);
+  expect(await response.text()).toBe("synthetic-media");
+  expect(response.headers.get("content-range")).toBe("bytes 0-14/30");
+  expect(response.headers.get("content-security-policy")).toBe("sandbox");
+  expect(upstreamFetch.mock.calls[0][0]).toBe("https://media.example/video.mp4?download=1");
+  expect(new Headers(upstreamFetch.mock.calls[0][1]?.headers).get("range")).toBe("bytes=0-14");
+
+  upstreamFetch.mockResolvedValueOnce(new Response(null, { status: 204, headers: { "x-upstream": "preflight" } }));
+  const preflight = await server.request(path, { method: "OPTIONS" });
+  expect(preflight.status).toBe(204);
+  expect(preflight.headers.get("x-upstream")).toBe("preflight");
+  expect(upstreamFetch.mock.calls[1][1]?.method).toBe("OPTIONS");
+});
+
+test("开发客户端脚本仅注入管理页面 HTML 外壳", async () => {
+  const server = app(true);
+  const home = await server.request("/");
+  expect(await home.text()).toContain('<script type="module" src="/@vite/client"></script>');
+  const html = "<!doctype html><title>Synthetic upstream</title>";
+  upstreamFetch.mockResolvedValueOnce(new Response(html, { headers: { "Content-Type": "text/html" } }));
+  const response = await server.request("/_/https://upstream.example/index.html");
+  expect(await response.text()).toBe(html);
+});
+
+test("透传文档追加独立 sandbox 策略，即使上游允许同源执行", async () => {
+  const server = app();
+  const html = "<!doctype html><script>localStorage.getItem('tts-auth')</script>";
+  upstreamFetch.mockResolvedValueOnce(new Response(html, {
+    headers: {
+      "Content-Type": "text/html",
+      "Content-Security-Policy": "sandbox allow-scripts allow-same-origin",
+    },
+  }));
+  const response = await server.request("/_/https://upstream.example/index.html");
+  expect(response.status).toBe(200);
+  expect(await response.text()).toBe(html);
+  // Each policy is enforced independently; the added one cannot be relaxed upstream.
+  expect(response.headers.get("content-security-policy"))
+    .toBe("sandbox allow-scripts allow-same-origin, sandbox");
+  expect((await server.request("/")).headers.get("content-security-policy")).toBeNull();
+});
