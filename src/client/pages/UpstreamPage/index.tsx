@@ -52,6 +52,7 @@ import { useLocation, useNavigationType, useOutletContext, useSearchParams } fro
 import { scriptUrl, scriptVersion } from "../../../shared/script";
 import { api, tokenKey } from "../../lib/api";
 import { ResourceDialog, type Edit } from "./ResourceDialog";
+import { createKeyGroupCache } from "./keyGroups";
 import { ModelDiagnosticDialog } from "./ModelDiagnosticDialog";
 import { ResourceConnections } from "./ResourceConnections";
 import { useResourceLocate, type ResourcePath } from "./locate";
@@ -1155,6 +1156,7 @@ export default function UpstreamPage() {
     key: number;
   } | null>(null);
   const [models, setModels] = useState<Model[]>([]);
+  const [keyGroups] = useState(createKeyGroupCache);
   const refresh = () => setRevision((current) => current + 1);
   const startBatch = useBatchTask(refresh);
   const refreshColumns = (...paths: ColumnPath[]) =>
@@ -1190,7 +1192,10 @@ export default function UpstreamPage() {
       <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold">上游管理</h1>
         <div className="flex items-center gap-2">
-          <Button size="sm" variant="ghost" onPress={refresh}>
+          <Button size="sm" variant="ghost" onPress={() => {
+            keyGroups.clear();
+            refresh();
+          }}>
             <ArrowRotateRight /> 刷新
           </Button>
           <Button
@@ -1266,9 +1271,12 @@ export default function UpstreamPage() {
           key={resourceDialog.key}
           edit={resourceDialog.edit}
           isOpen={resourceDialog.isOpen}
+          loadGroups={keyGroups.load}
           close={closeResourceDialog}
           saved={(id, warning) => {
             const { edit } = resourceDialog;
+            if (edit.path === "sites") keyGroups.clear();
+            if (edit.path === "accounts" && id) keyGroups.invalidate(id);
             if (id && !edit.row && edit.path !== "models")
               setSearch((previous) => {
                 const next = new URLSearchParams(previous);

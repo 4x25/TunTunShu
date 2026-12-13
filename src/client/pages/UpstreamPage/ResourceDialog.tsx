@@ -11,7 +11,7 @@ import {
   TextField,
 } from "@heroui/react";
 import { api } from "../../lib/api";
-import { defaultKeyName, isScopedAccessToken, selectableGroup } from "../../../shared/newapi.ts";
+import { defaultKeyName, isScopedAccessToken } from "../../../shared/newapi.ts";
 import type { Row } from "./usePage";
 
 export type Edit = {
@@ -25,11 +25,13 @@ export type Edit = {
 export function ResourceDialog({
   edit,
   isOpen,
+  loadGroups,
   close,
   saved,
 }: {
   edit: Edit;
   isOpen: boolean;
+  loadGroups: (accountId: string) => Promise<string[]>;
   close: () => void;
   saved: (id?: string, warning?: string) => void;
 }) {
@@ -54,15 +56,14 @@ export function ResourceDialog({
     !isScopedAccessToken(accessToken);
 
   useEffect(() => {
-    if (!isKey || !isOpen) return;
+    if (!isKey || !isOpen || !accountId) return;
     const controller = new AbortController();
     const { signal } = controller;
     void Promise.all([
-      api<{ groups: string[] }>(`/accounts/${accountId}/groups`, { signal }),
+      loadGroups(accountId),
       edit.row ? api<{ name: string; group: string }>(endpoint, { signal }) : null,
-    ]).then(([options, current]) => {
+    ]).then(([available, current]) => {
       if (signal.aborted) return;
-      const available = options.groups.filter(selectableGroup);
       setGroups(available);
       if (current) {
         setName(current.name === defaultKeyName(current.group) ? "" : current.name);
@@ -75,7 +76,7 @@ export function ResourceDialog({
       setError(cause instanceof Error ? cause.message : "加载 API Key 配置失败");
     });
     return () => controller.abort();
-  }, [accountId, edit.row, endpoint, isKey, isOpen]);
+  }, [accountId, edit.row, endpoint, isKey, isOpen, loadGroups]);
 
   const canSave = !busy && (!isKey || !!groups?.includes(group));
 

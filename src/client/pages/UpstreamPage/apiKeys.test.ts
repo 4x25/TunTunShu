@@ -6,8 +6,35 @@ import { toast } from "@heroui/react";
 import { expect, it, vi } from "vitest";
 import { api } from "../../lib/api";
 import UpstreamPage from "./index";
+import { createKeyGroupCache } from "./keyGroups";
 
 vi.mock("../../lib/api", () => ({ api: vi.fn() }));
+
+it("shares pending group requests per account and retries after failure or expiry", async () => {
+  const cache = createKeyGroupCache();
+  const request = vi.mocked(api);
+  const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+  try {
+    request.mockResolvedValueOnce({ groups: ["a"] })
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce({ groups: ["b"] })
+      .mockResolvedValueOnce({ groups: ["a2"] })
+      .mockResolvedValueOnce({ groups: ["b2"] });
+    const first = cache.load("20");
+    expect(cache.load("20")).toBe(first);
+    await expect(cache.load("21")).rejects.toThrow("unavailable");
+    await expect(cache.load("21")).resolves.toEqual(["b"]);
+    await expect(cache.load("20")).resolves.toEqual(["a"]);
+    cache.invalidate("20");
+    await expect(cache.load("20")).resolves.toEqual(["a2"]);
+    await expect(cache.load("21")).resolves.toEqual(["b"]);
+    now.mockReturnValue(1000 + 5 * 60_000);
+    await expect(cache.load("21")).resolves.toEqual(["b2"]);
+  } finally {
+    now.mockRestore();
+    request.mockReset();
+  }
+});
 
 it("requires an account and a non-auto group, then selects the new key and follows its default name on edit", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -59,6 +86,9 @@ it("requires an account and a non-auto group, then selects the new key and follo
     expect(api).toHaveBeenCalledWith("/api-keys", { method: "POST", body: JSON.stringify({ name: "", group: "vip", accountId: "20" }) });
     expect(router.state.location.search).toBe(`?account=20&key=${key.id}`);
     await act(async () => container.querySelector<HTMLButtonElement>('[data-resource-row="api-keys"] button[aria-label="编辑"]')!.click());
+    const groupRequests = () => vi.mocked(api).mock.calls.filter(([path]) => path.endsWith("/groups"));
+    expect(groupRequests()).toHaveLength(1);
+    expect(name().placeholder).toBe(key.name);
     expect(name().value).toBe("");
     await choose("regular");
     expect(name().placeholder).toBe("DEFAULT - regular");
@@ -70,6 +100,11 @@ it("requires an account and a non-auto group, then selects the new key and follo
     await act(async () => confirm.click());
     expect(router.state.location.search).toBe("?account=20");
     expect(container.querySelector('[data-resource-row="api-keys"]')).toBeNull();
+    const refresh = [...container.querySelectorAll<HTMLButtonElement>("header button")]
+      .find((button) => button.textContent.trim() === "刷新")!;
+    await act(async () => refresh.click());
+    await act(async () => create().click());
+    expect(groupRequests()).toHaveLength(2);
   } finally {
     await act(async () => root.unmount());
     container.remove();
