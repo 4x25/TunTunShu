@@ -4,7 +4,7 @@
 
 ## 开发和构建
 
-需要 Node.js 24+ 和 PostgreSQL。把 `.env.example` 复制为 `.env`，填写 `AUTH_KEY`、`DATABASE_DSN`。`PORT` 默认 `4025`，`TZ` 默认 `Asia/Shanghai`；反向代理部署可用 `PUBLIC_ORIGIN` 指定脚本安装和更新使用的外部地址。
+需要 Node.js 24+ 和 PostgreSQL。把 `.env.example` 复制为 `.env`，填写 `AUTH_KEY`、`DATABASE_DSN`。`PORT` 默认 `4025`，`TZ` 默认 `Asia/Shanghai`。
 
 ```sh
 npm install
@@ -57,4 +57,4 @@ npm run db:import-legacy -- --final
 TTS_TEST_PG_BIN=/path/to/postgresql/bin npm test -- src/server/db/import-legacy.test.ts
 ```
 
-从新版后台安装「囤囤鼠脚本」3.0.0 后刷新控制台。若原先装过 2.1.2，升级时在扩展里切换到新版脚本，确保同一页面只有一个脚本实例。
+从后台安装「囤囤鼠脚本」后刷新控制台。脚本请求和自动更新会沿用安装时浏览器地址栏中的协议、域名和端口。若原先装过 2.1.2，升级时在扩展里切换到新版脚本，确保同一页面只有一个脚本实例。

@@ -49,7 +49,7 @@ import {
 import { Icon } from "@iconify/react";
 import { useDebounceFn, useLatest } from "ahooks";
 import { useLocation, useNavigationType, useOutletContext, useSearchParams } from "react-router";
-import { scriptVersion } from "../../../shared/script";
+import { scriptUrl, scriptVersion } from "../../../shared/script";
 import { api, tokenKey } from "../../lib/api";
 import { ResourceDialog, type Edit } from "./ResourceDialog";
 import { ModelDiagnosticDialog } from "./ModelDiagnosticDialog";
@@ -328,12 +328,12 @@ function Performance({ perf }: { perf: NonNullable<Row["perf"]> }) {
 
 function installScript() {
   const key = localStorage.getItem(tokenKey);
-  if (key)
-    window.open(
-      `/tuntunshu.user.js?${new URLSearchParams({ key })}`,
-      "_blank",
-      "noopener,noreferrer",
-    );
+  if (!key) return;
+  window.open(
+    scriptUrl(window.location.origin, key),
+    "_blank",
+    "noopener,noreferrer",
+  );
 }
 
 async function openUpstream(row: Row) {

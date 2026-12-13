@@ -1,20 +1,22 @@
 import { Hono } from "hono";
-import { scriptVersion } from "../shared/script.ts";
+import { scriptPath, scriptUrl, scriptVersion } from "../shared/script.ts";
 import { adminKeyMatcher } from "./auth.ts";
-import { originInput } from "./newapi.ts";
 
 export function userscriptRoute(loadScript: () => Promise<string>) {
   const app = new Hono();
   const matches = adminKeyMatcher(process.env.AUTH_KEY ?? "");
-  app.get("/tuntunshu.user.js", async (c) => {
+  app.get(scriptPath, async (c) => {
     c.header("Cache-Control", "private, no-store");
     c.header("Referrer-Policy", "no-referrer");
     const key = c.req.query("key") ?? "";
     if (!matches(key)) return c.text("Forbidden", 403);
-    const baseUrl = originInput.parse(
-      process.env.PUBLIC_ORIGIN ?? new URL(c.req.url).origin,
-    );
-    const url = `${baseUrl}/tuntunshu.user.js?${new URLSearchParams({ key })}`;
+    const requestUrl = new URL(c.req.url);
+    const httpsOrigin = new URL(`https://${requestUrl.host}`).origin;
+    // 旧版更新链接只带 key，默认用 HTTPS，避免把代理内部的 HTTP 写入脚本。
+    const baseUrl = c.req.query("origin") ?? httpsOrigin;
+    if (baseUrl !== requestUrl.origin && baseUrl !== httpsOrigin)
+      return c.text("Invalid origin", 400);
+    const url = scriptUrl(baseUrl, key);
     const metadata = [
       "// ==UserScript==",
       "// @name         囤囤鼠脚本",
@@ -24,7 +26,7 @@ export function userscriptRoute(loadScript: () => Promise<string>) {
       "// @match        *://*/*",
       "// @grant        GM_xmlhttpRequest",
       "// @grant        unsafeWindow",
-      `// @connect      ${new URL(baseUrl).hostname}`,
+      `// @connect      ${url.hostname}`,
       `// @updateURL    ${url}`,
       `// @downloadURL  ${url}`,
       "// @inject-into  page",

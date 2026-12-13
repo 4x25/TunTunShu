@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
+import { scriptVersion } from "../shared/script.ts";
 import { installUpstreamLogin } from "./upstream-login.ts";
 import { scopedTokenCheck } from "./access-token.ts";
 import { tokenFingerprint } from "./catalog.ts";
@@ -16,7 +17,7 @@ it("advertises the version without applying the upstream session hooks on a norm
   vi.stubGlobal("fetch", fetch);
   installUpstreamLogin(null);
   expect(Reflect.get(globalThis, "__TTS_UPSTREAM_LOGIN_SCRIPT__")).toBe(
-    "3.0.0",
+    scriptVersion,
   );
   expect(globalThis.fetch).toBe(fetch);
   expect(fetch).not.toHaveBeenCalled();

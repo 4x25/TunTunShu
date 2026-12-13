@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { scriptUrl } from "../shared/script.ts";
 import { createApp } from "./app.ts";
 
 const query = vi.hoisted(() => vi.fn());
@@ -61,6 +62,39 @@ test("首页、跳转和油猴脚本由主应用处理", async () => {
   expect((await server.request("/unrelated/path")).status).toBe(404);
   expect(upstreamFetch).not.toHaveBeenCalled();
 });
+
+test.each([
+  ["https://admin.example", "http://admin.example:443"],
+  ["https://admin.example:8443", "http://admin.example:8443"],
+  ["http://admin.example:4025", "http://admin.example:4025"],
+])("脚本 API 和后续更新沿用后台地址 %s", async (origin, serverOrigin) => {
+  const install = scriptUrl(origin, "test-admin");
+  const response = await app().request(serverOrigin + install.pathname + install.search);
+  expect(response.status).toBe(200);
+  const script = await response.text();
+  expect(script).toContain(`"baseUrl":"${origin}"`);
+  expect(script).toMatch(/^\/\/ @connect\s+admin\.example$/m);
+  expect(script).toContain(`// @updateURL    ${install}`);
+  expect(script).toContain(`// @downloadURL  ${install}`);
+});
+
+test("旧版脚本经 HTTP 反向代理更新时迁移到同主机 HTTPS", async () => {
+  const response = await app().request("http://admin.example/tuntunshu.user.js?key=test-admin");
+  const script = await response.text();
+  expect(script).toContain('"baseUrl":"https://admin.example"');
+  const url = scriptUrl("https://admin.example", "test-admin");
+  expect(script).toContain(`// @updateURL    ${url}`);
+  expect(script).toContain(`// @downloadURL  ${url}`);
+});
+
+test.each(["https://other.example", "http://admin.example", "https://admin.example/path"])(
+  "脚本安装拒绝不匹配的 origin %s",
+  async (origin) => {
+    const query = new URLSearchParams({ key: "test-admin", origin });
+    const response = await app().request(`https://admin.example/tuntunshu.user.js?${query}`);
+    expect(response.status).toBe(400);
+  },
+);
 
 test.each(["inception", "ifm", "agnes"])("/%s/v1/models 交给网关并提供 CORS", async (provider) => {
   const response = await app().request(`/${provider}/v1/models`);
