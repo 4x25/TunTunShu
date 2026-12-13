@@ -55,6 +55,7 @@ import { ResourceDialog, type Edit } from "./ResourceDialog";
 import { ModelDiagnosticDialog } from "./ModelDiagnosticDialog";
 import { ResourceConnections } from "./ResourceConnections";
 import { useResourceLocate, type ResourcePath } from "./locate";
+import { batchLabels, useBatchTask, type BatchKind } from "./useBatchTask";
 import { diagnosticLabels, useModelDiagnostic } from "./useModelDiagnostic";
 import brandIcons from "./endpoint-icons.json";
 import { usePage, type Row, type UpstreamListCache } from "./usePage";
@@ -65,44 +66,33 @@ const columns = [
     title: "站点",
     selection: "site",
     keyword: "siteQ",
-    batch: "site-check",
-    batchLabel: "批量检测站点",
+    batches: ["site-check"],
   },
   {
     path: "accounts",
     title: "账号",
     selection: "account",
     keyword: "accountQ",
-    batch: "account-sync",
-    batchLabel: "批量检测账号",
+    batches: ["account-sync", "account-checkin"],
   },
   {
     path: "api-keys",
     title: "API Key",
     selection: "key",
     keyword: "apiKeyQ",
-    batch: "key-model-sync",
-    batchLabel: "批量拉取模型",
+    batches: ["key-model-sync"],
   },
   {
     path: "upstream-models",
     title: "上游模型",
     selection: null,
     keyword: "modelQ",
-    batch: null,
-    batchLabel: null,
+    batches: [],
   },
 ] as const;
 type Column = (typeof columns)[number];
 type ColumnPath = Column["path"];
 type ColumnKeyword = Column["keyword"];
-type Task = {
-  total: number;
-  success: number;
-  failed: number;
-  skipped: number;
-  done: boolean;
-};
 type Model = { id: string; name: string };
 type StatusChip = { label: string; color: ChipProps["color"] };
 const unknownStatus: StatusChip = { label: "未知", color: "default" };
@@ -417,7 +407,7 @@ function ResourceColumn({
   refreshColumns: (...paths: ColumnPath[]) => void;
   edit: (edit: Edit) => void;
   models: Model[];
-  startBatch: (kind: string) => void;
+  startBatch: (kind: BatchKind) => void;
   siteId: string | null;
 }) {
   const cache = useOutletContext<UpstreamListCache>();
@@ -561,7 +551,7 @@ function ResourceColumn({
             {page.data?.totalCount ?? 0}
           </span>
         </h2>
-        {column.batch && (
+        {column.batches.length > 0 && (
           <ButtonGroup size="sm" aria-label={`${column.title}管理操作`}>
             <Button
               isDisabled={isKey || (isAccount && !siteId)}
@@ -588,13 +578,12 @@ function ResourceColumn({
                 <Ellipsis aria-hidden="true" />
               </Button>
               <Dropdown.Popover placement="bottom end">
-                <Dropdown.Menu onAction={(item) => startBatch(String(item))}>
-                  <Dropdown.Item id={column.batch}>
-                    {column.batchLabel}
-                  </Dropdown.Item>
-                  {isAccount && (
-                    <Dropdown.Item id="account-checkin">批量签到</Dropdown.Item>
-                  )}
+                <Dropdown.Menu>
+                  {column.batches.map((kind) => (
+                    <Dropdown.Item key={kind} id={kind} onAction={() => startBatch(kind)}>
+                      {batchLabels[kind]}
+                    </Dropdown.Item>
+                  ))}
                 </Dropdown.Menu>
               </Dropdown.Popover>
             </Dropdown>
@@ -1171,9 +1160,8 @@ export default function UpstreamPage() {
     key: number;
   } | null>(null);
   const [models, setModels] = useState<Model[]>([]);
-  const [taskId, setTaskId] = useState("");
-  const [task, setTask] = useState<Task | null>(null);
   const refresh = () => setRevision((current) => current + 1);
+  const startBatch = useBatchTask(refresh);
   const refreshColumns = (...paths: ColumnPath[]) =>
     setSilentRevisions((current) => {
       const next = { ...current };
@@ -1200,48 +1188,6 @@ export default function UpstreamPage() {
       });
     return () => controller.abort();
   }, [revision]);
-  useEffect(() => {
-    if (!taskId) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      try {
-        const data = await api<Task>(`/tasks/${taskId}`, {
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        setTask(data);
-        if (data.done) {
-          setTaskId("");
-          refresh();
-        } else timer = setTimeout(() => void poll(), 900);
-      } catch (cause) {
-        if (!controller.signal.aborted) {
-          toast.danger(message(cause));
-          setTaskId("");
-        }
-      }
-    }
-    void poll();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [taskId]);
-
-  async function batch(kind: string) {
-    if (taskId) {
-      toast.info("已有任务正在运行");
-      return;
-    }
-    try {
-      const data = await send<{ taskId: string }>(`/tasks/${kind}`);
-      setTask(null);
-      setTaskId(data.taskId);
-    } catch (cause) {
-      toast.danger(message(cause));
-    }
-  }
 
   return (
     <TooltipTriggerContext.Provider value={tooltipTrigger}>
@@ -1268,13 +1214,6 @@ export default function UpstreamPage() {
           </Button>
         </div>
       </header>
-      {(taskId || task) && (
-        <p role="status" className="mb-3 text-sm">
-          {task
-            ? `${task.done ? "任务完成" : "任务运行中"} · 共 ${task.total} · 成功 ${task.success} · 失败 ${task.failed} · 跳过 ${task.skipped}`
-            : "正在启动任务…"}
-        </p>
-      )}
       <ResourceConnections>
         <div
           aria-label="上游资源面板，可左右滑动"
@@ -1301,7 +1240,7 @@ export default function UpstreamPage() {
                 models={models}
                 edit={openResourceDialog}
                 siteId={siteId}
-                startBatch={(kind) => void batch(kind)}
+                startBatch={startBatch}
                 selected={column.selection ? search.get(column.selection) : null}
                 keyword={search.get(column.keyword) ?? ""}
                 searchReset={searchReset}
