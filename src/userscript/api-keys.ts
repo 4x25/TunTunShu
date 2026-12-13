@@ -1,3 +1,4 @@
+import { defaultKeyName } from "../shared/newapi.ts";
 import { napiRequest } from "./auth.ts";
 import type { DashboardAuth } from "./types.ts";
 
@@ -28,7 +29,7 @@ export async function ensureApiKeys(auth: DashboardAuth) {
       groupData && typeof groupData === "object" ? Object.keys(groupData) : [];
     for (const group of groups.length ? groups : [""]) {
       const result = await napiRequest("POST", "/api/token/", auth, {
-        name: `DEFAULT - ${group || "default"}`.slice(0, 50),
+        name: defaultKeyName(group),
         unlimited_quota: true,
         remain_quota: 0,
         expired_time: -1, // 0 会被 new-api 当作过期。

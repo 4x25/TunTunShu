@@ -1,19 +1,22 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Button,
   Form,
   Input,
   InputGroup,
   Label,
+  ListBox,
   Modal,
+  Select,
   TextField,
 } from "@heroui/react";
 import { api } from "../../lib/api";
-import { isScopedAccessToken } from "../../../shared/newapi.ts";
+import { defaultKeyName, isScopedAccessToken, selectableGroup } from "../../../shared/newapi.ts";
 import type { Row } from "./usePage";
 
 export type Edit = {
-  path: "sites" | "accounts" | "models";
+  path: "sites" | "accounts" | "models" | "api-keys";
+  accountId?: string;
   row?: Row;
   siteId?: string;
   modelTarget?: string;
@@ -28,7 +31,7 @@ export function ResourceDialog({
   edit: Edit;
   isOpen: boolean;
   close: () => void;
-  saved: (id: string) => void;
+  saved: (id?: string, warning?: string) => void;
 }) {
   const [name, setName] = useState(edit.row?.name ?? "");
   const [origin, setOrigin] = useState(edit.row?.origin ?? "");
@@ -38,13 +41,43 @@ export function ResourceDialog({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const endpoint = `/${edit.path}${edit.row ? `/${edit.row.id}` : ""}`;
-  const entity = { sites: "站点", accounts: "账号", models: "统一模型" }[
+  const isKey = edit.path === "api-keys";
+  const [groups, setGroups] = useState<string[]>();
+  const [group, setGroup] = useState("");
+  const accountId = edit.row?.account_id ?? edit.accountId;
+  const entity = { sites: "站点", accounts: "账号", models: "统一模型", "api-keys": "API Key" }[
     edit.path
   ];
   const requiresUserId =
     edit.path === "accounts" &&
     accessToken.trim() !== "" &&
     !isScopedAccessToken(accessToken);
+
+  useEffect(() => {
+    if (!isKey || !isOpen) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void Promise.all([
+      api<{ groups: string[] }>(`/accounts/${accountId}/groups`, { signal }),
+      edit.row ? api<{ name: string; group: string }>(endpoint, { signal }) : null,
+    ]).then(([options, current]) => {
+      if (signal.aborted) return;
+      const available = options.groups.filter(selectableGroup);
+      setGroups(available);
+      if (current) {
+        setName(current.name === defaultKeyName(current.group) ? "" : current.name);
+        if (available.includes(current.group)) setGroup(current.group);
+      }
+      if (!available.length) setError("该账号暂无可用分组");
+    }).catch((cause) => {
+      if (signal.aborted) return;
+      setGroups([]);
+      setError(cause instanceof Error ? cause.message : "加载 API Key 配置失败");
+    });
+    return () => controller.abort();
+  }, [accountId, edit.row, endpoint, isKey, isOpen]);
+
+  const canSave = !busy && (!isKey || !!groups?.includes(group));
 
   async function handle(work: () => Promise<void>) {
     setBusy(true);
@@ -59,6 +92,7 @@ export function ResourceDialog({
   }
 
   function submit() {
+    if (!canSave) return;
     return handle(async () => {
       const body =
         edit.path === "sites"
@@ -70,15 +104,17 @@ export function ResourceDialog({
                 ...(requiresUserId ? { userId: userId.trim() } : {}),
                 accessToken: accessToken || undefined,
               }
-            : { name };
+            : isKey
+              ? { name: name.trim(), group, accountId: edit.row ? undefined : accountId }
+              : { name };
       const destination = edit.modelTarget
         ? `/upstream-models/${edit.modelTarget}/create-mapping`
         : endpoint;
-      const data = await api<{ id: string }>(destination, {
+      const data = await api<{ id?: string; warning?: string }>(destination, {
         method: edit.row ? "PATCH" : "POST",
         body: JSON.stringify(body),
       });
-      saved(data.id);
+      saved(data.id, data.warning);
     });
   }
 
@@ -167,12 +203,13 @@ export function ResourceDialog({
                 )}
                 <TextField
                   isRequired={edit.path === "models"}
+                  isDisabled={isKey && (!groups?.length || busy)}
                   value={name}
                   onChange={setName}
                 >
                   <Label>名称</Label>
-                  {edit.path === "models" ? (
-                    <Input variant="secondary" />
+                  {edit.path === "models" || isKey ? (
+                    <Input variant="secondary" placeholder={isKey ? (group ? defaultKeyName(group) : "留空按分组自动生成") : undefined} />
                   ) : (
                     <InputGroup variant="secondary">
                       <InputGroup.Input className="min-w-0" />
@@ -190,6 +227,30 @@ export function ResourceDialog({
                     </InputGroup>
                   )}
                 </TextField>
+                {isKey && (
+                  <Select
+                    isRequired
+                    isDisabled={!groups?.length || busy}
+                    value={group || null}
+                    onChange={(value) => setGroup(String(value ?? ""))}
+                    placeholder={groups ? "请选择分组" : "正在加载分组…"}
+                  >
+                    <Label>分组</Label>
+                    <Select.Trigger>
+                      <Select.Value />
+                      <Select.Indicator />
+                    </Select.Trigger>
+                    <Select.Popover>
+                      <ListBox>
+                        {groups?.map((value) => (
+                          <ListBox.Item key={value} id={value} textValue={value}>
+                            {value}<ListBox.ItemIndicator />
+                          </ListBox.Item>
+                        ))}
+                      </ListBox>
+                    </Select.Popover>
+                  </Select>
+                )}
                 {edit.path === "sites" && (
                   <TextField value={remark} onChange={setRemark}>
                     <Label>备注</Label>
@@ -206,7 +267,7 @@ export function ResourceDialog({
                 <Button variant="ghost" isDisabled={busy} onPress={close}>
                   取消
                 </Button>
-                <Button type="submit" isDisabled={busy}>
+                <Button type="submit" isDisabled={!canSave}>
                   {busy ? "处理中…" : "保存"}
                 </Button>
               </Modal.Footer>

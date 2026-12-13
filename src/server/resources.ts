@@ -1,8 +1,15 @@
 import { Hono } from "hono";
+import type { TransactionSql } from "postgres";
 import { stream } from "hono/streaming";
 import { z } from "zod";
 import { database } from "./db/client.ts";
 import {
+  createKey,
+  deleteKey,
+  keyDetail,
+  keyGroups,
+  keySettings,
+  updateKey,
   newApi,
   listTokens,
   originInput,
@@ -17,7 +24,7 @@ import {
 import { checkinSnapshot, directCheckin, today } from "./checkin.ts";
 import { fetchPerf, rowPerf } from "./perf.ts";
 import { endpointTypes, fingerprintStreamType, type FingerprintEvent } from "../shared/model-diagnostics.ts";
-import { isScopedAccessToken } from "../shared/newapi.ts";
+import { isScopedAccessToken, selectableGroup } from "../shared/newapi.ts";
 import { loadModelTarget } from "./model-target.ts";
 import { testUpstreamModel } from "./model-test.ts";
 import { fingerprintUpstreamModel } from "./model-fingerprint.ts";
@@ -84,7 +91,11 @@ const profile = z.object({
   quota: z.number().int(),
   used_quota: z.number().int(),
 });
-const keyStatus = z.object({ enabled: z.boolean() });
+const keyForm = z.strictObject({
+  group: z.string().refine(selectableGroup),
+  name: z.string().trim().optional(),
+});
+const keyPatch = z.union([z.strictObject({ enabled: z.boolean() }), keyForm]);
 
 class Missing extends Error {}
 class Conflict extends Error {}
@@ -297,6 +308,8 @@ resources.onError((error, c) => {
   if (error instanceof Invalid) return c.json({ error: error.message }, 400);
   if (error instanceof z.ZodError)
     return c.json({ error: "参数或响应格式不正确" }, 400);
+  if (error instanceof UpstreamError && error.status === 400 && ["invalid_name", "invalid_group"].includes(error.code))
+    return c.json({ error: error.message }, 400);
   if (error instanceof UpstreamError)
     return c.json({ error: error.message, code: error.code }, 502);
   if ("code" in error && error.code === "23505")
@@ -657,13 +670,16 @@ resources.post("/accounts/:id/sync", async (c) => {
   const auth = await accountAuth(accountId);
   return c.json(await withSite(auth.site_id, () => accountSync(accountId)));
 });
-resources.post("/api-keys/:id/sync-models", async (c) => {
-  const keyId = id.parse(c.req.param("id"));
+async function keySite(keyId: string) {
   const [row] = await database()<
     { site_id: string }[]
   >`select a.site_id from tts.api_keys k join tts.accounts a on a.id=k.account_id where k.id=${keyId}`;
   if (!row) throw new Missing("Key 不存在");
-  const { count, models } = await withSite(row.site_id, () =>
+  return row.site_id;
+}
+resources.post("/api-keys/:id/sync-models", async (c) => {
+  const keyId = id.parse(c.req.param("id"));
+  const { count, models } = await withSite(await keySite(keyId), () =>
     modelSync(keyId),
   );
   return c.json({ ok: true, count, models });
@@ -674,17 +690,50 @@ resources.get("/api-keys/:id/secret", async (c) => {
   if (!row) throw new Missing("Key 不存在");
   return c.json(row);
 });
-resources.patch("/api-keys/:id", async (c) => {
-  const keyId = id.parse(c.req.param("id"));
-  const { enabled } = keyStatus.parse(await json(c.req.raw));
-  const db = database();
-  const [key] = await db<
-    { account_id: string }[]
-  >`select account_id from tts.api_keys where id=${keyId}`;
-  if (!key) throw new Missing("Key 不存在");
-  const auth = await accountAuth(key.account_id);
-  await withSite(auth.site_id, async () => {
-    await db.begin(async (tx) => {
+resources.get("/accounts/:id/groups", async (c) => {
+  const auth = await accountAuth(id.parse(c.req.param("id")));
+  return c.json({ groups: await keyGroups(auth) });
+});
+
+async function refreshKeyModels(keyId: string, status: number) {
+  if (status !== 1) return "Key 已保存，请在启用后拉取模型";
+  try {
+    await modelSync(keyId);
+  } catch {
+    return "Key 已保存，模型同步失败，请重新拉取模型";
+  }
+}
+
+resources.post("/api-keys", async (c) => {
+  const form = keyForm.extend({ accountId: id }).parse(await json(c.req.raw));
+  const { accountId } = form;
+  const { site_id } = await accountAuth(accountId);
+  const result = await withSite(site_id, async () => {
+    const auth = await accountAuth(accountId);
+    await probeAccount(auth);
+    const settings = await keySettings(auth, form);
+    const item = await createKey(auth, settings);
+    const warning = "上游已创建 Key，本地同步失败，请检测账号，勿重复创建";
+    if (!item) return { warning };
+    // Only import the new token. Account-wide reconciliation belongs to syncKeys.
+    const [row] = await database()<{ id: string }[]>`
+      insert into tts.api_keys(account_id,upstream_token_id,name,key,upstream_status)
+      select a.id,${item.id},${item.name},${item.key},${item.status}
+      from tts.accounts a join tts.sites s on s.id=a.site_id
+      where a.id=${accountId} and a.user_id=${auth.user_id} and a.access_token=${auth.access_token} and s.origin=${auth.origin}
+      returning id`.catch(() => []);
+    if (!row) return { warning };
+    return { id: row.id, warning: await refreshKeyModels(row.id, item.status) };
+  });
+  return c.json(result, 201);
+});
+
+async function withKey<T>(
+  keyId: string,
+  work: (auth: AccountAuth, tokenId: string, tx: TransactionSql) => Promise<T>,
+) {
+  return withSite(await keySite(keyId), () =>
+    database().begin(async (tx) => {
       const [current] = await tx<
         (AccountAuth & { upstream_token_id: string | null; key: string })[]
       >`select s.origin,a.user_id,a.access_token,k.upstream_token_id,k.key from tts.api_keys k join tts.accounts a on a.id=k.account_id join tts.sites s on s.id=a.site_id where k.id=${keyId} for update of a,k`;
@@ -693,11 +742,60 @@ resources.patch("/api-keys/:id", async (c) => {
       const tokenId =
         current.upstream_token_id ??
         String(await findUpstreamToken(current, current.key));
-      const status = await setUpstreamKeyEnabled(current, tokenId, enabled);
+      return work(current, tokenId, tx);
+    }),
+  );
+}
+
+resources.get("/api-keys/:id", async (c) => {
+  const keyId = id.parse(c.req.param("id"));
+  return c.json(await withKey(keyId, async (auth, tokenId) => {
+    const { name, group } = await keyDetail(auth, tokenId);
+    return { id: keyId, name, group };
+  }));
+});
+
+resources.patch("/api-keys/:id", async (c) => {
+  const keyId = id.parse(c.req.param("id"));
+  const form = keyPatch.parse(await json(c.req.raw));
+  let written = false;
+  const result = await withKey(keyId, async (auth, tokenId, tx) => {
+    if ("enabled" in form) {
+      const status = await setUpstreamKeyEnabled(auth, tokenId, form.enabled);
+      written = true;
       await tx`update tts.api_keys set upstream_token_id=${tokenId},upstream_status=${status} where id=${keyId}`;
-    });
+      return { ok: true, enabled: form.enabled };
+    }
+    const settings = await keySettings(auth, form);
+    const current = await keyDetail(auth, tokenId);
+    await updateKey(auth, current, settings);
+    written = true;
+    const updated = await keyDetail(auth, tokenId);
+    await tx`update tts.api_keys set name=${updated.name},upstream_token_id=${tokenId},upstream_status=${updated.status} where id=${keyId}`;
+    return { id: keyId, refreshModels: updated.group !== current.group, status: updated.status };
+  }).catch((error) => {
+    if (!written) throw error;
+    throw new Conflict("上游已更新 Key，本地同步失败，请检测账号");
   });
-  return c.json({ ok: true, enabled });
+  if ("enabled" in result) return c.json(result);
+  const warning = result.refreshModels
+    ? await withSite(await keySite(keyId), () => refreshKeyModels(keyId, result.status))
+    : undefined;
+  return c.json({ id: keyId, warning });
+});
+
+resources.delete("/api-keys/:id", async (c) => {
+  const keyId = id.parse(c.req.param("id"));
+  let deleted = false;
+  await withKey(keyId, async (auth, tokenId, tx) => {
+    await deleteKey(auth, tokenId);
+    deleted = true;
+    await tx`delete from tts.api_keys where id=${keyId}`;
+  }).catch((error) => {
+    if (!deleted) throw error;
+    throw new Conflict("上游已删除 Key，本地同步失败，请检测账号");
+  });
+  return c.json({ success: true });
 });
 
 resources.get("/models", async (c) =>

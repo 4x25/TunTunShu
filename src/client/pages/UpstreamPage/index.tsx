@@ -393,6 +393,7 @@ function ResourceColumn({
   models,
   startBatch,
   siteId,
+  accountId,
 }: {
   column: Column;
   filters: string;
@@ -409,6 +410,7 @@ function ResourceColumn({
   models: Model[];
   startBatch: (kind: BatchKind) => void;
   siteId: string | null;
+  accountId: string | null;
 }) {
   const cache = useOutletContext<UpstreamListCache>();
   const page = usePage(column.path, filters, selected, revision, silentRevision, cache);
@@ -554,16 +556,10 @@ function ResourceColumn({
         {column.batches.length > 0 && (
           <ButtonGroup size="sm" aria-label={`${column.title}管理操作`}>
             <Button
-              isDisabled={isKey || (isAccount && !siteId)}
-              onPress={
-                isKey
-                  ? undefined
-                  : () =>
-                      edit({
-                        path: isSite ? "sites" : "accounts",
-                        siteId: siteId ?? undefined,
-                      })
-              }
+              isDisabled={(isKey && !accountId) || (isAccount && !siteId)}
+              onPress={() => edit(isKey
+                ? { path: "api-keys", accountId: accountId ?? undefined }
+                : { path: isSite ? "sites" : "accounts", siteId: siteId ?? undefined })}
             >
               新建
             </Button>
@@ -1010,13 +1006,8 @@ function ResourceColumn({
                       <RowAction
                         separator
                         label="编辑"
-                        disabled={isKey}
-                        onPress={
-                          isKey
-                            ? undefined
-                            : () =>
-                                edit({ path: isSite ? "sites" : "accounts", row })
-                        }
+                        disabled={pending("删除")}
+                        onPress={() => edit({ path: column.path, row })}
                       >
                         <Pencil aria-hidden="true" />
                       </RowAction>
@@ -1024,8 +1015,8 @@ function ResourceColumn({
                         separator
                         label="删除"
                         variant="danger-soft"
-                        disabled={isKey}
-                        onPress={isKey ? undefined : () => setRemove(row)}
+                        pending={pending("删除")}
+                        onPress={() => setRemove(row)}
                       >
                         <TrashBin aria-hidden="true" />
                       </RowAction>
@@ -1091,7 +1082,11 @@ function ResourceColumn({
                     删除 {remove.name}？
                   </AlertDialog.Heading>
                 </AlertDialog.Header>
-                <AlertDialog.Body>此操作也会删除其下属资源。</AlertDialog.Body>
+                <AlertDialog.Body>
+                  {isKey
+                    ? `将从 ${remove.site_name} / ${remove.account_name} 删除上游 API Key（${remove.masked_key}），并删除本地关联的上游模型。`
+                    : "此操作也会删除其下属资源。"}
+                </AlertDialog.Body>
                 <AlertDialog.Footer>
                   <Button variant="ghost" slot="close">
                     取消
@@ -1240,6 +1235,7 @@ export default function UpstreamPage() {
                 models={models}
                 edit={openResourceDialog}
                 siteId={siteId}
+                accountId={accountId}
                 startBatch={startBatch}
                 selected={column.selection ? search.get(column.selection) : null}
                 keyword={search.get(column.keyword) ?? ""}
@@ -1271,21 +1267,23 @@ export default function UpstreamPage() {
           edit={resourceDialog.edit}
           isOpen={resourceDialog.isOpen}
           close={closeResourceDialog}
-          saved={(id) => {
+          saved={(id, warning) => {
             const { edit } = resourceDialog;
-            if (!edit.row && edit.path !== "models")
+            if (id && !edit.row && edit.path !== "models")
               setSearch((previous) => {
                 const next = new URLSearchParams(previous);
                 next.delete("key");
                 if (edit.path === "sites") {
                   next.set("site", id);
                   next.delete("account");
-                } else next.set("account", id);
+                } else if (edit.path === "api-keys") next.set("key", id);
+                else next.set("account", id);
                 return next;
               });
             closeResourceDialog();
             refresh();
-            toast.success("已保存");
+            if (warning) toast.warning(warning);
+            else toast.success("已保存");
           }}
         />
       )}

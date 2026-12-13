@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { defaultKeyName, selectableGroup } from "../shared/newapi.ts";
 
 export const originInput = z
   .string()
@@ -113,6 +114,7 @@ export async function newApi(
 
 const token = z.object({
   id: z.number().int().positive(),
+  group: z.string().optional(),
   name: z.string(),
   status: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
   key: z.string().optional(),
@@ -181,6 +183,68 @@ export async function revealKeys(auth: AccountAuth, ids: number[]) {
     }
   }
   return keys;
+}
+
+export async function keyGroups(auth: AccountAuth) {
+  const groups = z.record(z.string(), z.unknown()).parse(
+    await newApi(auth.origin, "/api/user/self/groups", auth),
+  );
+  return Object.keys(groups).filter(selectableGroup);
+}
+
+export async function keySettings(auth: AccountAuth, form: { group: string; name?: string }) {
+  const { group } = form;
+  if (!selectableGroup(group) || !(await keyGroups(auth)).includes(group))
+    throw new UpstreamError(400, "invalid_group", "请选择账号可用的分组");
+  const name = form.name?.trim() || defaultKeyName(group);
+  if (new TextEncoder().encode(name).length > 50)
+    throw new UpstreamError(400, "invalid_name", "名称超过 50 字节，请填写较短的名称");
+  return { name, group, expired_time: -1, unlimited_quota: true, remain_quota: 0, allow_user_quota_query: true };
+}
+
+const detail = token.extend({
+  group: z.string(),
+  model_limits_enabled: z.boolean(),
+  model_limits: z.string(),
+  allow_ips: z.string().nullable(),
+});
+
+export async function keyDetail(auth: AccountAuth, tokenId: string) {
+  const data = detail.parse(await newApi(auth.origin, `/api/token/${tokenId}`, auth));
+  if (String(data.id) !== tokenId)
+    throw new UpstreamError(409, "token_mismatch", "上游 Key 编号不匹配，请重新检测账号");
+  return data;
+}
+
+type KeySettings = Awaited<ReturnType<typeof keySettings>>;
+
+export async function createKey(auth: AccountAuth, settings: KeySettings) {
+  const before = new Set((await listTokens(auth)).map(({ id }) => id));
+  await newApi(auth.origin, "/api/token/", auth, "POST", settings);
+  // new-api returns success without an ID. Never guess between concurrent creations.
+  try {
+    const matches = (await listTokens(auth)).filter((item) =>
+      !before.has(item.id) && item.name === settings.name &&
+      (item.group === undefined || item.group === settings.group),
+    );
+    if (matches.length !== 1) return null;
+    const item = matches[0];
+    const key = item.key && !item.key.includes("*") ? item.key : (await revealKeys(auth, [item.id])).get(item.id);
+    return key ? { ...item, key } : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateKey(auth: AccountAuth, current: z.infer<typeof detail>, settings: KeySettings) {
+  const { id, model_limits, model_limits_enabled, allow_ips } = current;
+  return newApi(auth.origin, "/api/token/", auth, "PUT", {
+    id, model_limits, model_limits_enabled, allow_ips, ...settings,
+  });
+}
+
+export async function deleteKey(auth: AccountAuth, tokenId: string) {
+  await newApi(auth.origin, `/api/token/${tokenId}`, auth, "DELETE");
 }
 
 export async function setUpstreamKeyEnabled(
