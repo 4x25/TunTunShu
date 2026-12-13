@@ -41,6 +41,8 @@ https://tts.example.com/<provider>/https://upstream.example/v1
 
 新应用使用 PostgreSQL `tts` schema。`npm run db:migrate` 初始化版本化结构，服务启动也会执行。旧 `public` 数据只在导入时读取。业务记录保留原 ID，新系统只记录自己的任务日志。
 
+从迁移版本 3 起，`tts` 下所有表都由 PostgreSQL 维护 `created_at` 和 `updated_at`。新增记录默认使用当前时间，之后只有记录内容发生变化时才刷新 `updated_at`。升级已有 `tts` 数据时，任务日志沿用创建时间，导入记录沿用导入时间，其余缺失时间用迁移时间补齐。导入旧 `public` 数据时保留原始时间，只有一个时间时用它补齐另一个，两者都缺失时用导入时间。
+
 ```sh
 # 迁移预览：先停止新版实例，旧服务仍可使用 public
 npm run db:import-legacy

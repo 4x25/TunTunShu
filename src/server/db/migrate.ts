@@ -1,6 +1,11 @@
 import type { Sql } from "postgres";
 import { database } from "./client.ts";
-import { createBusinessTables, createTaskLogs } from "./business-tables.ts";
+import {
+  addTimestamps,
+  businessTables,
+  createBusinessTables,
+  createTaskLogs,
+} from "./business-tables.ts";
 
 export async function migrate(db: Sql = database()) {
   await db.begin(async (tx) => {
@@ -13,14 +18,37 @@ export async function migrate(db: Sql = database()) {
     ) {
       await createBusinessTables(tx);
       await createTaskLogs(tx);
-      await tx`insert into tts.schema_migrations values (1)`;
+      await tx`insert into tts.schema_migrations(version) values (1)`;
     }
     if (
       !(await tx`select version from tts.schema_migrations where version=2`)
         .length
     ) {
       await tx`create table tts.legacy_import (snapshot text primary key, imported_at timestamptz not null default now())`;
-      await tx`insert into tts.schema_migrations values (2)`;
+      await tx`insert into tts.schema_migrations(version) values (2)`;
+    }
+    if (
+      !(await tx`select version from tts.schema_migrations where version=3`)
+        .length
+    ) {
+      await tx`create function tts.maintain_timestamps() returns trigger
+        language plpgsql as $$
+        begin
+          new.created_at := old.created_at;
+          new.updated_at := old.updated_at;
+          if new is distinct from old then
+            new.updated_at := clock_timestamp();
+          end if;
+          return new;
+        end;
+        $$`;
+      await addTimestamps(tx, [
+        ...businessTables,
+        "system_task_logs",
+        "schema_migrations",
+        "legacy_import",
+      ]);
+      await tx`insert into tts.schema_migrations(version) values (3)`;
     }
   });
 }

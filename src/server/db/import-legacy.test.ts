@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import postgres, { type Sql } from "postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createBusinessTables, createTaskLogs } from "./business-tables.ts";
 import { importLegacy } from "./import-legacy.ts";
 import { migrate } from "./migrate.ts";
 
@@ -56,8 +57,11 @@ describe.skipIf(!pgBin)("legacy import against isolated PostgreSQL", () => {
       onnotice: () => {},
     });
     await createLegacyTables(db);
-    await migrate(db);
   }, 30_000);
+
+  beforeEach(async () => {
+    await db!`drop schema if exists tts cascade`;
+  });
 
   afterAll(async () => {
     await db?.end({ timeout: 1 });
@@ -75,11 +79,44 @@ describe.skipIf(!pgBin)("legacy import against isolated PostgreSQL", () => {
     }
   }, 20_000);
 
+  it("upgrades populated v2 tables once and preserves existing times", async () => {
+    const sql = db!;
+    await sql.begin(async (tx) => {
+      await tx`create schema tts`;
+      await tx`create table tts.schema_migrations(version integer primary key)`;
+      await tx`insert into tts.schema_migrations values (1),(2)`;
+      await createBusinessTables(tx);
+      await createTaskLogs(tx);
+      await tx`create table tts.legacy_import(snapshot text primary key, imported_at timestamptz not null default now())`;
+      await tx`insert into tts.legacy_import values ('preview','2020-01-01Z')`;
+      await tx`insert into tts.system_task_logs(task_type,status,created_at) values ('check','success','2021-01-01Z')`;
+      await tx`insert into tts.models(name) values ('existing')`;
+    });
+    await migrate(sql);
+    const [model] = await sql`select created_at,updated_at from tts.models`;
+    expect(model.created_at).toBeInstanceOf(Date);
+    expect(model.updated_at).toEqual(model.created_at);
+    await migrate(sql);
+    expect(await sql`select created_at,updated_at from tts.models`).toEqual([
+      model,
+    ]);
+    expect(
+      await sql`select created_at=imported_at and updated_at=imported_at as preserved from tts.legacy_import`,
+    ).toEqual([{ preserved: true }]);
+    expect(
+      await sql`select created_at='2021-01-01Z' and updated_at=created_at as preserved from tts.system_task_logs`,
+    ).toEqual([{ preserved: true }]);
+    await checkTimestamps(sql);
+  });
+
   it("archives the preview, imports the final snapshot exactly and skips retries", async () => {
     const sql = db!;
+    await migrate(sql);
     for (const id of [1, 2, 3, 4, 5])
       await seed(sql, id, `https://site-${id}.example`, `model-${id}`);
     await sql`insert into public.system_settings values ('removed','preview'), ('updated','preview')`;
+    await sql`alter table public.upstream_models add column created_at timestamptz default '2020-01-01Z', add column updated_at timestamptz default '2021-01-01Z'`;
+    await sql`alter table public.system_settings add column updated_at timestamptz default '2022-01-01Z'`;
     expect(await importLegacy(sql)).toMatchObject({
       skipped: false,
       sites: 5,
@@ -107,6 +144,7 @@ describe.skipIf(!pgBin)("legacy import against isolated PostgreSQL", () => {
     await sql`update public.api_keys set enabled=false where id=1`;
     await sql`update public.models set name='updated-model' where id=1`;
     await sql`update public.upstream_models set endpoint_type='openai_responses' where id=1`;
+    await sql`update public.upstream_models set updated_at='2023-01-01Z' where id=1`;
     await sql`update public.system_settings set value='final' where key='updated'`;
     await sql`insert into public.system_settings values ('added','final')`;
     // A newly inserted site and model reuse unique values of deleted rows.
@@ -195,6 +233,22 @@ describe.skipIf(!pgBin)("legacy import against isolated PostgreSQL", () => {
       await sql`select message from tts_legacy_preview.system_task_logs`,
     ).toEqual([{ message: "preview-only-log" }]);
     expect(await publicSnapshot(sql)).toEqual(legacyRows);
+    await checkTimestamps(sql);
+    expect(
+      await sql`select created_at='2022-01-01Z' and updated_at=created_at as preserved from tts.system_settings where key='updated'`,
+    ).toEqual([{ preserved: true }]);
+    expect(
+      await sql`select updated_at='2021-01-01Z' as preserved from tts_legacy_preview.upstream_models where id=1`,
+    ).toEqual([{ preserved: true }]);
+    expect(
+      await sql`insert into tts.upstream_models(api_key_id,name,status) values (1,'upstream','healthy')
+      on conflict(api_key_id,name) do update set status=excluded.status
+      returning created_at='2020-01-01Z' and updated_at='2023-01-01Z' as preserved`,
+    ).toEqual([{ preserved: true }]);
+    expect(
+      await sql`update tts.upstream_models set enabled=false, created_at=now() where id=1
+      returning created_at='2020-01-01Z' and updated_at>='2023-01-02Z' as changed`,
+    ).toEqual([{ changed: true }]);
 
     // A retry must not erase writes made by the new application after cutover.
     expect(
@@ -207,6 +261,20 @@ describe.skipIf(!pgBin)("legacy import against isolated PostgreSQL", () => {
     ).toEqual([{ name: "edited-after-cutover" }, { name: "new-only" }]);
   });
 });
+
+async function checkTimestamps(db: Sql) {
+  const tables = await db`select table_name from information_schema.columns
+    where table_schema='tts' and column_name in ('created_at','updated_at')
+      and data_type='timestamp with time zone' and is_nullable='NO' and column_default is not null
+    group by table_name having count(*)=2 order by table_name`;
+  const triggers =
+    await db`select event_object_table as table_name from information_schema.triggers
+    where trigger_schema='tts' and event_manipulation='UPDATE' order by table_name`;
+  const expected =
+    await db`select table_name from information_schema.tables where table_schema='tts' order by table_name`;
+  expect(tables).toEqual(expected);
+  expect(triggers).toEqual(expected);
+}
 
 async function ids(db: Sql, schema: string, table: string) {
   const rows = await db<

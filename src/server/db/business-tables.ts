@@ -39,3 +39,26 @@ export async function createTaskLogs(tx: TransactionSql) {
       site_id bigint,account_id bigint,api_key_id bigint,message text,created_at timestamptz not null default now())`;
   await tx`create index on tts.system_task_logs(account_id,task_type,id desc)`;
 }
+
+// The final legacy import rebuilds these tables after migrations have run.
+export async function addTimestamps(
+  tx: TransactionSql,
+  tables: readonly string[],
+) {
+  for (const name of tables) {
+    const table = tx.identifier("tts", name);
+    if (name === "system_task_logs") {
+      await tx`alter table ${table} add column updated_at timestamptz not null default now()`;
+      await tx`update ${table} set updated_at=created_at`;
+    } else {
+      await tx`alter table ${table}
+        add column created_at timestamptz not null default now(),
+        add column updated_at timestamptz not null default now()`;
+      if (name === "legacy_import") {
+        await tx`update ${table} set created_at=imported_at, updated_at=imported_at`;
+      }
+    }
+    await tx`create trigger maintain_timestamps before update on ${table}
+      for each row execute function tts.maintain_timestamps()`;
+  }
+}
