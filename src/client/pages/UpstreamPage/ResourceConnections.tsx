@@ -8,7 +8,7 @@ import {
 } from "react";
 import { toast } from "@heroui/react";
 import {
-  chainOf,
+  ancestorsOf,
   LocateContext,
   type ListHandle,
   type ResourceLocate,
@@ -136,9 +136,9 @@ export function ResourceConnections({ children }: { children: ReactNode }) {
       }
     }
 
-    locateRef.current = async ({ path, id, siteId, accountId, apiKeyId }) => {
+    locateRef.current = async (target) => {
       const signal = ++locating;
-      const chain = chainOf({ path, id, siteId, accountId, apiKeyId });
+      const chain = ancestorsOf(target);
       if (!chain.length) return;
       locateActive = true;
       try {

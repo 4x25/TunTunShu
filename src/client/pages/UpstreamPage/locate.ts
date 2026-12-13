@@ -41,13 +41,12 @@ export function useResourceLocate() {
   return useContext(LocateContext);
 }
 
-export function chainOf(target: LocateTarget) {
+export function ancestorsOf(target: LocateTarget) {
   const index = resourcePaths.indexOf(target.path);
-  if (index < 0) return [];
   const ids = [target.siteId, target.accountId, target.apiKeyId];
   const chain: { path: ResourcePath; id: string }[] = [];
-  for (let step = 0; step <= index; step += 1) {
-    const id = step === index ? target.id : ids[step];
+  for (let step = 0; step < index; step += 1) {
+    const id = ids[step];
     if (id) chain.push({ path: resourcePaths[step], id });
   }
   return chain;

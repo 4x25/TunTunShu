@@ -253,12 +253,14 @@ it("adds a locate button only to the lower three columns", async () => {
   expect(resource("accounts", "20").querySelector("[data-locate]")).not.toBeNull();
 });
 
-it("centers a row and its ancestors without selecting, connecting or scrolling sideways", async () => {
+it("centers only ancestors and preserves the current list and horizontal scroll positions", async () => {
   positions.set(`sites/${siteId}`, 200);
   positions.set("accounts/20", 700);
   positions.set("api-keys/30", 300);
-  positions.set("upstream-models/40", 900);
+  positions.set("upstream-models/40", 550);
   await render();
+  const currentList = resource("upstream-models", "40").closest<HTMLElement>("[data-resource-list]")!;
+  currentList.scrollTop = 120;
   const panels = container.querySelector<HTMLElement>('[aria-label="上游资源面板，可左右滑动"]')!;
   panels.scrollLeft = 120;
   // Stub the lists themselves so the collected options prove no horizontal target is set.
@@ -271,9 +273,9 @@ it("centers a row and its ancestors without selecting, connecting or scrolling s
     };
   }
   await locate("upstream-models", "40");
-  expect(scrolled()).toEqual([["sites", 0], ["accounts", 290], ["api-keys", 0], ["upstream-models", 490]]);
+  expect(scrolled()).toEqual([["sites", 0], ["accounts", 290], ["api-keys", 0], ["upstream-models", 120]]);
   expect(panels.scrollLeft).toBe(120);
-  expect(listScrolls).toHaveLength(4);
+  expect(listScrolls).toHaveLength(3);
   expect(listScrolls.every((options) => options.left === undefined)).toBe(true);
   expect(router.state.location.search).toBe("");
   expect(connected()).toEqual([]);
@@ -318,7 +320,7 @@ it("warns once when an ancestor is missing and centers what it found", async () 
   await render();
   vi.mocked(api).mockClear();
   await locate("upstream-models", "40");
-  expect(scrolled()).toEqual([["sites", 0], ["accounts", 90], ["api-keys", 0], ["upstream-models", 290]]);
+  expect(scrolled()).toEqual([["sites", 0], ["accounts", 90], ["api-keys", 0], ["upstream-models", 0]]);
   expect(toastInfo).toHaveBeenCalledTimes(1);
   expect(toastInfo).toHaveBeenCalledWith("未找到关联的站点、账号、API Key");
   expect(toastDanger).not.toHaveBeenCalled();
