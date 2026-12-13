@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { scriptUrl } from "../shared/script.ts";
 import { createApp } from "./app.ts";
+import { clientAssets } from "./document.ts";
 
 const query = vi.hoisted(() => vi.fn());
 vi.mock("./db/client.ts", () => ({ database: () => query }));
@@ -12,7 +13,13 @@ function app(dev = false) {
   vi.stubEnv("AUTH_KEY", "test-admin");
   vi.stubGlobal("fetch", upstreamFetch);
   return createApp(
-    { script: "/assets/index.js", styles: [], dev },
+    dev ? { script: "/src/client/index.tsx", styles: [], dev } : clientAssets({
+      "src/client/index.tsx": {
+        isEntry: true,
+        file: "assets/index-a123.js",
+        css: ["assets/index-b456.css"],
+      },
+    }),
     async () => "console.log('synthetic-userscript');",
   );
 }
@@ -51,7 +58,10 @@ test("首页、跳转和油猴脚本由主应用处理", async () => {
   const server = app();
   const home = await server.request("/");
   expect(home.status).toBe(200);
-  expect(await home.text()).toContain('<script type="module" src="/assets/index.js">');
+  expect(home.headers.get("cache-control")).toBe("no-cache");
+  const html = await home.text();
+  expect(html).toContain('<script type="module" src="/assets/index-a123.js">');
+  expect(html).toContain('<link rel="stylesheet" href="/assets/index-b456.css"');
   expect((await server.request("/login")).headers.get("location")).toBe("/#/login");
   expect((await server.request("/upstream?site=1")).headers.get("location"))
     .toBe("/#/upstream?site=1");

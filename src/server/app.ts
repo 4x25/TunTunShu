@@ -9,7 +9,10 @@ export function createApp(
   loadScript: () => Promise<string>,
 ) {
   const app = new Hono();
-  app.get("/", (c) => c.html(document(assets)));
+  app.get("/", (c) => {
+    c.header("Cache-Control", "no-cache");
+    return c.html(document(assets));
+  });
   app.get("/login", (c) => c.redirect("/#/login"));
   app.get("/upstream", (c) =>
     c.redirect(`/#/upstream${new URL(c.req.url).search}`),

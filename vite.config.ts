@@ -49,15 +49,9 @@ export default defineConfig(({ mode }) => {
     ],
     build: {
       outDir: "dist/client",
-      // Keep all styles in one file for the server's fixed stylesheet URL.
-      cssCodeSplit: false,
+      manifest: "client-manifest.json",
       rolldownOptions: {
         input: "src/client/index.tsx",
-        output: {
-          entryFileNames: "assets/index.js",
-          chunkFileNames: "assets/[name].js",
-          assetFileNames: "assets/[name][extname]",
-        },
       },
     },
   };

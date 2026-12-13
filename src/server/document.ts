@@ -1,9 +1,19 @@
 import { html } from "hono/html";
+import type { Manifest } from "vite";
 
 export interface ClientAssets {
   script: string;
   styles: string[];
   dev?: boolean;
+}
+
+export function clientAssets(manifest: Manifest): ClientAssets {
+  const entry = manifest["src/client/index.tsx"];
+  if (!entry?.isEntry) throw new Error("前端构建清单缺少管理页面入口");
+  return {
+    script: `/${entry.file}`,
+    styles: (entry.css ?? []).map((file) => `/${file}`),
+  };
 }
 
 // Only the document shell lives on the server. React renders in the browser.

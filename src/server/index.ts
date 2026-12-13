@@ -2,17 +2,17 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createApp } from "./app.ts";
+import { clientAssets } from "./document.ts";
 import { migrate } from "./db/migrate.ts";
 import { database } from "./db/client.ts";
 import { readEnv } from "./env.ts";
 
 const clientDir = fileURLToPath(new URL("../client/", import.meta.url));
+const manifest = await readFile(join(clientDir, "client-manifest.json"), "utf8");
 const app = createApp(
-  {
-    script: "/assets/index.js",
-    styles: ["/assets/style.css"],
-  },
+  clientAssets(JSON.parse(manifest)),
   () =>
     readFile(new URL("../userscript/tuntunshu.js", import.meta.url), "utf8"),
 );
