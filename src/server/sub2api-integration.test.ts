@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { database } from "./db/client.ts";
 import { today } from "./checkin.ts";
 import { migrate } from "./db/migrate.ts";
@@ -212,6 +213,21 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     expect(await batch("key-model-sync")).toMatchObject({ success: 1 });
     expect(await db()`select u.name,u.model_id,u.endpoint_type,u.enabled,u.status from tts.upstream_models u`)
       .toEqual([{ name: "example-model", model_id: "1", endpoint_type: "claude_messages", enabled: false, status: "healthy" }]);
+  });
+
+  it("redeems a short-lived, one-time Sub2API login ticket for the selected account", async () => {
+    await enroll();
+    const { ticket } = await api("/accounts/1/login-ticket", "POST") as { ticket: string };
+    expect(ticket).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(await api("/userscript/sub2api-login/redeem", "POST", { ticket }))
+      .toMatchObject({ origin, userId: "7", accessToken: "jwt-1", refreshToken: "rt-1" });
+    await api("/userscript/sub2api-login/redeem", "POST", { ticket }, 400);
+
+    const expired = await api("/accounts/1/login-ticket", "POST") as { ticket: string };
+    const ticketHash = createHash("sha256").update(expired.ticket).digest("hex");
+    await db()`update tts.sub2api_login_tickets set expires_at=now()-interval '1 second' where ticket_hash=${ticketHash}`;
+    await api("/userscript/sub2api-login/redeem", "POST", expired, 400);
+    expect(await db()`select count(*)::int as count from tts.sub2api_login_tickets`).toEqual([{ count: 0 }]);
   });
 
   it("routes Key mutations by account and defers model discovery when requested", async () => {

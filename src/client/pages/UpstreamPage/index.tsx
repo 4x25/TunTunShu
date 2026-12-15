@@ -335,7 +335,16 @@ async function openUpstream(row: Row) {
     const site = URL.parse(row.site_origin ?? "");
     if (!site || !["http:", "https:"].includes(site.protocol) || site.href !== `${site.origin}/`)
       throw new Error("站点 Origin 无效");
-    window.open(`${site.origin}/dashboard`, "_blank", "noopener,noreferrer");
+    const tab = window.open("about:blank", "_blank");
+    if (!tab) throw new Error("浏览器拦截了新标签页");
+    tab.opener = null;
+    try {
+      const { ticket } = await api<{ ticket: string }>(`/accounts/${row.id}/login-ticket`, { method: "POST" });
+      tab.location.replace(`${site.origin}/dashboard#__tts_sub2api_login__?${new URLSearchParams({ ticket })}`);
+    } catch (error) {
+      tab.close();
+      throw error;
+    }
     return;
   }
   const tab = window.open("about:blank", "_blank");
@@ -907,15 +916,10 @@ function ResourceColumn({
                           <RowAction
                             separator
                             label="登录"
-                            detail={row.site_type === "sub2api" ? "使用浏览器当前账号打开 Sub2API 控制台" : undefined}
+                            detail={row.site_type === "sub2api" ? "使用此账号凭据登录 Sub2API 控制台" : undefined}
                             pending={pending("登录")}
                             onPress={() => {
-                              if (
-                                row.site_type !== "sub2api" && Reflect.get(
-                                  window,
-                                  "__TTS_UPSTREAM_LOGIN_SCRIPT__",
-                                ) !== scriptVersion
-                              ) {
+                              if (Reflect.get(window, "__TTS_UPSTREAM_LOGIN_SCRIPT__") !== scriptVersion) {
                                 setLoginHelp(true);
                                 return;
                               }

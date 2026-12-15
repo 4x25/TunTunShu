@@ -62,6 +62,15 @@ export async function addKeySnapshotVersion(tx: TransactionSql) {
   await tx`alter table tts.accounts add column key_snapshot_version bigint not null default 0`;
 }
 
+export async function addSub2ApiLoginTickets(tx: TransactionSql) {
+  await tx`create table tts.sub2api_login_tickets (
+    ticket_hash text primary key,
+    account_id bigint not null references tts.accounts on delete cascade,
+    expires_at timestamptz not null
+  )`;
+  await addTimestamps(tx, ["sub2api_login_tickets"]);
+}
+
 // The final legacy import rebuilds these tables after migrations have run.
 export async function addTimestamps(
   tx: TransactionSql,

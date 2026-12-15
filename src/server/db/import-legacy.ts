@@ -3,13 +3,14 @@ import { originInput } from "../newapi.ts";
 import {
   addTimestamps,
   addKeySnapshotVersion,
+  addSub2ApiLoginTickets,
   addUpstreamTypes,
   businessTables,
   createBusinessTables,
   createTaskLogs,
 } from "./business-tables.ts";
 
-const targetTables = [...businessTables, "system_task_logs", "sub2api_enrollments"];
+const targetTables = [...businessTables, "system_task_logs", "sub2api_enrollments", "sub2api_login_tickets"];
 const finalSnapshot = "final_snapshot";
 
 export function importLegacy(db: Sql, final = false) {
@@ -58,6 +59,7 @@ export function importLegacy(db: Sql, final = false) {
       await addTimestamps(tx, [...businessTables, "system_task_logs"]);
       await addUpstreamTypes(tx);
       await addKeySnapshotVersion(tx);
+      await addSub2ApiLoginTickets(tx);
     }
     // Older snapshots may have only updated_at (settings) or neither timestamp.
     const columns = await tx<{ table_name: string; column_name: string }[]>`

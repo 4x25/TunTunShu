@@ -3,6 +3,7 @@ import { database } from "./client.ts";
 import {
   addTimestamps,
   addKeySnapshotVersion,
+  addSub2ApiLoginTickets,
   addUpstreamTypes,
   businessTables,
   createBusinessTables,
@@ -59,6 +60,10 @@ export async function migrate(db: Sql = database()) {
     if (!(await tx`select version from tts.schema_migrations where version=5`).length) {
       await addKeySnapshotVersion(tx);
       await tx`insert into tts.schema_migrations(version) values (5)`;
+    }
+    if (!(await tx`select version from tts.schema_migrations where version=6`).length) {
+      await addSub2ApiLoginTickets(tx);
+      await tx`insert into tts.schema_migrations(version) values (6)`;
     }
   });
 }

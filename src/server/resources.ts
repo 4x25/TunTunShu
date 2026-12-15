@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { createHash, randomBytes } from "node:crypto";
 import type { TransactionSql } from "postgres";
 import { stream } from "hono/streaming";
 import { z } from "zod";
@@ -114,7 +115,7 @@ async function json(request: Request): Promise<unknown> {
 }
 
 async function accountAuth(accountId: string) {
-  const [row] = await database()<ManagedAccount[]>`select a.id,s.origin,s.site_type,a.user_id,a.access_token,a.site_id,
+  const [row] = await database()<ManagedAccount[]>`select a.id,s.origin,s.site_type,a.user_id,a.access_token,a.refresh_token,a.site_id,
     a.credential_version,a.access_token_expires_at,a.token_refreshed_at,a.auth_error,
     s.status_data->'checkin_enabled' as checkin_enabled from tts.accounts a join tts.sites s on s.id=a.site_id where a.id=${accountId}`;
   if (!row) throw new Missing("账号不存在");
@@ -644,6 +645,60 @@ resources.get("/accounts/:id/credentials", async (c) => {
   const { origin, site_type, user_id, access_token } = await accountAuth(id.parse(c.req.param("id")));
   if (site_type === "sub2api") return c.json({ origin, site_type, user_id });
   return c.json({ origin, site_type, user_id, access_token });
+});
+
+resources.post("/accounts/:id/login-ticket", async (c) => {
+  const accountId = id.parse(c.req.param("id"));
+  const initial = await accountAuth(accountId);
+  if (initial.site_type !== "sub2api") throw new Invalid("仅 Sub2API 账号支持此登录方式");
+  return withSite(initial.site_id, async () => {
+    const current = await accountAuth(accountId);
+    if (current.site_type !== "sub2api") throw new Conflict("站点类型已变更");
+    const { auth } = await verifiedAccount(current);
+    if (!auth.refresh_token || !auth.access_token_expires_at)
+      throw new Conflict("账号凭据不完整，请重新检测账号");
+    const ticket = randomBytes(32).toString("base64url");
+    const ticketHash = createHash("sha256").update(ticket).digest("hex");
+    const db = database();
+    await db.begin(async tx => {
+      const [locked] = await tx`select a.user_id,a.access_token,a.refresh_token,a.credential_version,s.origin,s.site_type
+        from tts.accounts a join tts.sites s on s.id=a.site_id where a.id=${accountId} for update of a`;
+      if (!locked || locked.site_type !== "sub2api" || locked.user_id !== auth.user_id ||
+          locked.origin !== auth.origin || locked.access_token !== auth.access_token ||
+          locked.refresh_token !== auth.refresh_token || locked.credential_version !== auth.credential_version)
+        throw new Conflict("账号凭据已变更，请重新点击登录");
+      await tx`delete from tts.sub2api_login_tickets where expires_at<=now()`;
+      await tx`insert into tts.sub2api_login_tickets(ticket_hash,account_id,expires_at)
+        values (${ticketHash},${accountId},now()+interval '2 minutes')`;
+    });
+    return c.json({ ticket });
+  });
+});
+
+resources.post("/userscript/sub2api-login/redeem", async c => {
+  const { ticket } = z.object({ ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).parse(await json(c.req.raw));
+  const ticketHash = createHash("sha256").update(ticket).digest("hex");
+  const consumed = await database().begin(async tx => {
+    const [row] = await tx<{ account_id: string }[]>`delete from tts.sub2api_login_tickets
+      where ticket_hash=${ticketHash} and expires_at>now() returning account_id`;
+    if (!row) await tx`delete from tts.sub2api_login_tickets where ticket_hash=${ticketHash}`;
+    return row;
+  });
+  if (!consumed) throw new Invalid("登录链接已过期或已使用，请从管理页重新点击登录");
+  const initial = await accountAuth(consumed.account_id);
+  if (initial.site_type !== "sub2api") throw new Conflict("账号站点类型已变更");
+  const { auth } = await withSite(initial.site_id, async () =>
+    verifiedAccount(await accountAuth(consumed.account_id)),
+  );
+  if (!auth.refresh_token || !auth.access_token_expires_at)
+    throw new Conflict("账号凭据不完整，请重新检测账号");
+  return c.json({
+    origin: auth.origin,
+    userId: auth.user_id,
+    accessToken: auth.access_token,
+    refreshToken: auth.refresh_token,
+    expiresAt: auth.access_token_expires_at.getTime(),
+  });
 });
 
 async function accountIdentity(auth: AccountCredential) {

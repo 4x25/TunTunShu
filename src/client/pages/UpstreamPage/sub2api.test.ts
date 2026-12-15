@@ -6,6 +6,7 @@ import { toast } from "@heroui/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { api, tokenKey } from "../../lib/api";
 import AppRoutes from "../../routes";
+import { scriptVersion } from "../../../shared/script.ts";
 
 vi.mock("../../lib/api", () => ({ api: vi.fn(), tokenKey: "tts-auth", logout: vi.fn() }));
 
@@ -27,6 +28,7 @@ const change = (type: string, value: string) => act(async () => {
 
 async function mount(path: string, updated = false) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("__TTS_UPSTREAM_LOGIN_SCRIPT__", scriptVersion);
   vi.spyOn(toast, "success").mockReturnValue("");
   let enrolled = false;
   let synced = false;
@@ -41,6 +43,8 @@ async function mount(path: string, updated = false) {
       enrolled = true;
       return { id: account.id, updated, taskId: "sync-task" };
     }
+    if (url === `/accounts/${account.id}/login-ticket` && options?.method === "POST")
+      return { ticket: "a".repeat(43) };
     if (url === "/tasks/sync-task") {
       await completion;
       synced = true;
@@ -91,7 +95,8 @@ it("detects the type and name together, then saves the selection", async () => {
 
 it.each([false, true])("resumes quick entry after login and only reports enrollment (updated=%s)", async updated => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: true })));
-  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  const tab = { opener: null, location: { replace: vi.fn() }, close: vi.fn() } as unknown as Window;
+  const open = vi.spyOn(window, "open").mockReturnValue(tab);
   const page = await mount(`/upstream?site=${site.id}&enroll=sub2api`, updated);
   try {
     expect(page.router.state.location.pathname).toBe("/login");
@@ -109,8 +114,11 @@ it.each([false, true])("resumes quick entry after login and only reports enrollm
     expect(row.textContent).toContain("余 $8.13 · 已用 $1.23");
     expect(row.querySelector<HTMLButtonElement>('button[aria-label="签到：未开放"]')?.disabled).toBe(true);
     await act(async () => row.querySelector<HTMLButtonElement>('button[aria-label="登录"]')!.click());
-    expect(open).toHaveBeenCalledWith(`${origin}/dashboard`, "_blank", "noopener,noreferrer");
-    expect(vi.mocked(api).mock.calls.filter(([url]) => url.startsWith("/accounts") && !url.includes("?")))
+    expect(open).toHaveBeenCalledWith("about:blank", "_blank");
+    expect(tab.opener).toBeNull();
+    expect(tab.location.replace).toHaveBeenCalledWith(`${origin}/dashboard#__tts_sub2api_login__?ticket=${"a".repeat(43)}`);
+    expect(vi.mocked(api)).toHaveBeenCalledWith(`/accounts/${account.id}/login-ticket`, { method: "POST" });
+    expect(vi.mocked(api).mock.calls.filter(([url]) => url.startsWith("/accounts") && !url.includes("?") && !url.endsWith("/login-ticket")))
       .toEqual([["/accounts", { method: "POST", body: JSON.stringify({
         name: null, siteId: site.id, siteOrigin: origin, refreshToken: "synthetic-refresh", quickEntry: true,
       }) }]]);

@@ -6,6 +6,7 @@ import * as sub from "./sub2api.ts";
 export type AccountSession = AccountAuth & {
   id: string;
   site_id: string;
+  refresh_token: string | null;
   credential_version: string;
   access_token_expires_at: Date | null;
   token_refreshed_at: Date | null;
@@ -74,7 +75,8 @@ async function renew<T extends AccountSession>(account: T, rejected = false): Pr
     if (!row) throw new Error("账号已变更，请重新同步");
     if (row.auth_error === "manual_required" || !row.refresh_token) throw sub.loginFailed();
     const current = {
-      access_token: row.access_token, token_refreshed_at: row.token_refreshed_at,
+      access_token: row.access_token, refresh_token: row.refresh_token,
+      token_refreshed_at: row.token_refreshed_at,
       access_token_expires_at: row.access_token_expires_at,
     };
     if (row.access_token && (!rejected || account.access_token !== row.access_token) &&
@@ -96,7 +98,8 @@ async function renew<T extends AccountSession>(account: T, rejected = false): Pr
     }
     await tx`update tts.accounts set ${tx(pair)},refresh_retry_at=null,auth_error=null where id=${account.id}`;
     return {
-      access_token: pair.access_token, token_refreshed_at: pair.token_refreshed_at,
+      access_token: pair.access_token, refresh_token: pair.refresh_token,
+      token_refreshed_at: pair.token_refreshed_at,
       access_token_expires_at: pair.access_token_expires_at,
     };
   });
