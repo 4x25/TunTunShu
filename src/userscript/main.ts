@@ -1,17 +1,15 @@
 import { installUpstreamLogin } from "./upstream-login.ts";
 import { TTS_UPSTREAM_UI as capsule } from "./capsule.ts";
-import { detectNewApi, runQuickEntry } from "./quick-entry.ts";
+import { detectUpstream, runQuickEntry } from "./quick-entry.ts";
+import { config } from "./config.ts";
 
 installUpstreamLogin(capsule);
 
 async function mount() {
-  if (
-    !capsule.engaged() &&
-    (await detectNewApi()) &&
-    document.body &&
-    !capsule.engaged()
-  ) {
-    capsule.idleClick(runQuickEntry);
+  if (capsule.engaged() || location.origin === config.baseUrl) return;
+  const site = await detectUpstream();
+  if (site && document.body && !capsule.engaged()) {
+    capsule.idleClick(() => void runQuickEntry(site));
     capsule.showIdle();
   }
 }

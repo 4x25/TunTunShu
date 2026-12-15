@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { Button, TextField, Label, Input } from "@heroui/react";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { tokenKey } from "../../lib/api";
+import { enrollmentQuery, enrollmentSite } from "../../../shared/upstream";
 
 export default function LoginPage() {
   const navigate = useNavigate();
+  const [search] = useSearchParams();
   const [key, setKey] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -27,7 +29,8 @@ export default function LoginPage() {
             if (!response.ok)
               throw new Error((await response.json()).error ?? "登录失败");
             localStorage.setItem(tokenKey, key);
-            navigate("/upstream", { replace: true });
+            const site = enrollmentSite(search);
+            navigate(site ? `/upstream${enrollmentQuery(site)}` : "/upstream", { replace: true });
           } catch (cause) {
             setError(cause instanceof Error ? cause.message : "登录失败");
           } finally {

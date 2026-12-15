@@ -33,3 +33,13 @@ it("clears the matching bearer on a 401", async () => {
   expect(localStorage.getItem(tokenKey)).toBeNull();
   expect(replace).toHaveBeenCalledOnce();
 });
+
+it("preserves only the Sub2API enrollment target when the saved admin key has expired", async () => {
+  const replace = vi.fn();
+  localStorage.setItem(tokenKey, "old-key");
+  vi.stubGlobal("location", { hash: "#/upstream?site=37&enroll=sub2api&siteQ=irrelevant", replace });
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "Unauthorized" }, { status: 401 })));
+  await expect(api("/sites/37")).rejects.toThrow("Unauthorized");
+  expect(localStorage.getItem(tokenKey)).toBeNull();
+  expect(replace).toHaveBeenCalledExactlyOnceWith("/#/login?site=37&enroll=sub2api");
+});

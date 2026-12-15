@@ -1,86 +1,21 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import postgres, { type Sql } from "postgres";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { Sql } from "postgres";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createBusinessTables, createTaskLogs } from "./business-tables.ts";
 import { importLegacy } from "./import-legacy.ts";
 import { migrate } from "./migrate.ts";
 
-const pgBin = process.env.TTS_TEST_PG_BIN;
+import { isolatedPostgres, pgBin } from "./test-postgres.ts";
 
 describe.skipIf(!pgBin)("legacy import against isolated PostgreSQL", () => {
-  let db: Sql | undefined;
-  let directory: string | undefined;
-  let started = false;
-  const role = "tts_import_test";
-
-  function pg(command: string, args: string[]) {
-    return execFileSync(join(pgBin!, command), args, {
-      encoding: "utf8",
-      timeout: 15_000,
-    });
-  }
-
-  beforeAll(async () => {
-    directory = mkdtempSync(join(tmpdir(), "tts-import-"));
-    const data = join(directory, "data");
-    pg("initdb", [
-      "-D",
-      data,
-      "--auth=trust",
-      "--no-locale",
-      "--encoding=UTF8",
-      "-U",
-      role,
-    ]);
-    pg("pg_ctl", [
-      "start",
-      "-D",
-      data,
-      "-w",
-      "-l",
-      join(directory, "postgres.log"),
-      "-o",
-      `-h '' -p 5432 -k '${directory}'`,
-    ]);
-    started = true;
-    // Always target this fixture's socket; never use DATABASE_DSN.
-    db = postgres({
-      host: directory,
-      port: 5432,
-      database: "postgres",
-      username: role,
-      ssl: false,
-      max: 3,
-      onnotice: () => {},
-    });
-    await createLegacyTables(db);
-  }, 30_000);
+  const getDb = isolatedPostgres();
+  beforeAll(() => createLegacyTables(getDb()));
 
   beforeEach(async () => {
-    await db!`drop schema if exists tts cascade`;
+    await getDb()`drop schema if exists tts cascade`;
   });
 
-  afterAll(async () => {
-    await db?.end({ timeout: 1 });
-    if (directory) {
-      if (started)
-        pg("pg_ctl", [
-          "stop",
-          "-D",
-          join(directory, "data"),
-          "-w",
-          "-m",
-          "fast",
-        ]);
-      rmSync(directory, { recursive: true, force: true });
-    }
-  }, 20_000);
-
   it("upgrades populated v2 tables once and preserves existing times", async () => {
-    const sql = db!;
+    const sql = getDb();
     await sql.begin(async (tx) => {
       await tx`create schema tts`;
       await tx`create table tts.schema_migrations(version integer primary key)`;
@@ -91,8 +26,11 @@ describe.skipIf(!pgBin)("legacy import against isolated PostgreSQL", () => {
       await tx`insert into tts.legacy_import values ('preview','2020-01-01Z')`;
       await tx`insert into tts.system_task_logs(task_type,status,created_at) values ('check','success','2021-01-01Z')`;
       await tx`insert into tts.models(name) values ('existing')`;
+      await tx`insert into tts.sites(origin,name) values ('https://existing.example','previous')`;
     });
     await migrate(sql);
+    expect(await sql`select site_type from tts.sites`).toEqual([{ site_type: "new_api" }]);
+    expect(await sql`select column_name from information_schema.columns where table_schema='tts' and table_name='accounts' and column_name='key_snapshot_version'`).toEqual([{ column_name: "key_snapshot_version" }]);
     const [model] = await sql`select created_at,updated_at from tts.models`;
     expect(model.created_at).toBeInstanceOf(Date);
     expect(model.updated_at).toEqual(model.created_at);
@@ -110,7 +48,7 @@ describe.skipIf(!pgBin)("legacy import against isolated PostgreSQL", () => {
   });
 
   it("archives the preview, imports the final snapshot exactly and skips retries", async () => {
-    const sql = db!;
+    const sql = getDb();
     await migrate(sql);
     for (const id of [1, 2, 3, 4, 5])
       await seed(sql, id, `https://site-${id}.example`, `model-${id}`);
@@ -198,12 +136,12 @@ describe.skipIf(!pgBin)("legacy import against isolated PostgreSQL", () => {
         "5",
       ]);
     }
-    expect(await sql`select name from tts.sites where id=1`).toEqual([
-      { name: "updated-site" },
+    expect(await sql`select name,site_type from tts.sites where id=1`).toEqual([
+      { name: "updated-site", site_type: "new_api" },
     ]);
     expect(
-      await sql`select access_token,quota from tts.accounts where id=1`,
-    ).toEqual([{ access_token: "updated-pat", quota: "42" }]);
+      await sql`select access_token,refresh_token,quota from tts.accounts where id=1`,
+    ).toEqual([{ access_token: "updated-pat", refresh_token: null, quota: "42" }]);
     expect(
       await sql`select upstream_status from tts.api_keys where id=1`,
     ).toEqual([{ upstream_status: 2 }]);

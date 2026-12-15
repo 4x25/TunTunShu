@@ -40,6 +40,28 @@ export async function createTaskLogs(tx: TransactionSql) {
   await tx`create index on tts.system_task_logs(account_id,task_type,id desc)`;
 }
 
+export async function addUpstreamTypes(tx: TransactionSql) {
+  await tx`alter table tts.sites add column site_type text not null default 'new_api'
+    check (site_type in ('new_api', 'sub2api'))`;
+  await tx`alter table tts.accounts
+    add column refresh_token text,
+    add column access_token_expires_at timestamptz,
+    add column token_refreshed_at timestamptz,
+    add column refresh_retry_at timestamptz,
+    add column credential_version bigint not null default 0`;
+  // A submitted refresh token is consumed before /auth/me tells us which account owns it.
+  await tx`create table tts.sub2api_enrollments (
+    site_id bigint not null references tts.sites on delete cascade, fingerprint text not null,
+    access_token text not null, refresh_token text not null,
+    token_refreshed_at timestamptz not null, access_token_expires_at timestamptz not null,
+    primary key(site_id,fingerprint))`;
+  await addTimestamps(tx, ["sub2api_enrollments"]);
+}
+
+export async function addKeySnapshotVersion(tx: TransactionSql) {
+  await tx`alter table tts.accounts add column key_snapshot_version bigint not null default 0`;
+}
+
 // The final legacy import rebuilds these tables after migrations have run.
 export async function addTimestamps(
   tx: TransactionSql,

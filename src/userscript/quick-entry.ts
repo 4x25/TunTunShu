@@ -10,34 +10,39 @@ import { resolveAuth } from "./auth.ts";
 import { ensureAccessToken } from "./access-token.ts";
 import { ensureApiKeys } from "./api-keys.ts";
 import { toast } from "./toast.ts";
+import { enrollmentQuery, identifySite, type SiteInfo } from "../shared/upstream.ts";
+import { config } from "./config.ts";
 
-export async function detectNewApi() {
-  try {
-    const response = await fetch(`${location.origin}/api/status`, {
-      credentials: "include",
+export function detectUpstream() {
+  return identifySite(async path => {
+    const response = await fetch(location.origin + path, {
+      credentials: "omit",
       redirect: "error",
       signal: AbortSignal.timeout(8_000),
     });
-    if (!response.ok) return false;
-    const body = await response.json();
-    const data: unknown = body?.data ?? body;
-    return (
-      !!data &&
-      typeof data === "object" &&
-      ["system_name", "version", "start_time", "quota_per_unit"].filter(
-        (key) => key in data,
-      ).length >= 2
-    );
-  } catch {
-    return false;
-  }
+    return response.ok ? response.json() : null;
+  });
+}
+
+async function saveSite(site: SiteInfo) {
+  return savedId(await tts("POST", "/api/sites", {
+    origin: location.origin, siteType: site.siteType, detectedName: site.name,
+  }), "保存站点");
 }
 
 let running = false;
-export async function runQuickEntry() {
+export async function runQuickEntry(site: SiteInfo) {
   if (running) return;
   running = true;
   try {
+    if (site.siteType === "sub2api") {
+      capsule.progress("保存站点…", 50);
+      const siteId = await saveSite(site);
+      const url = new URL(config.baseUrl);
+      url.hash = `/upstream${enrollmentQuery(siteId)}`;
+      GM_openInTab(url.href, { active: true });
+      return;
+    }
     capsule.progress("验证登录…", 5);
     const auth = await resolveAuth();
     const userId = String(auth.userId);
@@ -57,13 +62,10 @@ export async function runQuickEntry() {
     capsule.progress("检查密钥…", 45);
     await ensureApiKeys(auth);
     capsule.progress("保存站点…", 60);
-    const siteId = savedId(
-      await tts("POST", "/api/sites", { origin: location.origin }),
-      "保存站点",
-    );
+    const siteId = await saveSite(site);
     capsule.progress("保存账号…", 80);
     const accountId = savedId(
-      await tts("POST", "/api/accounts", { siteId, userId, accessToken }),
+      await tts("POST", "/api/accounts", { siteId, siteOrigin: location.origin, userId, accessToken }),
       "保存账号",
     );
     capsule.progress("签到中…", 90);

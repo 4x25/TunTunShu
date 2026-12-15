@@ -2,6 +2,8 @@ import type { Sql } from "postgres";
 import { database } from "./client.ts";
 import {
   addTimestamps,
+  addKeySnapshotVersion,
+  addUpstreamTypes,
   businessTables,
   createBusinessTables,
   createTaskLogs,
@@ -49,6 +51,14 @@ export async function migrate(db: Sql = database()) {
         "legacy_import",
       ]);
       await tx`insert into tts.schema_migrations(version) values (3)`;
+    }
+    if (!(await tx`select version from tts.schema_migrations where version=4`).length) {
+      await addUpstreamTypes(tx);
+      await tx`insert into tts.schema_migrations(version) values (4)`;
+    }
+    if (!(await tx`select version from tts.schema_migrations where version=5`).length) {
+      await addKeySnapshotVersion(tx);
+      await tx`insert into tts.schema_migrations(version) values (5)`;
     }
   });
 }

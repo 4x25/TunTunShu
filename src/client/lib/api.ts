@@ -1,8 +1,12 @@
+import { enrollmentQuery, enrollmentSite } from "../../shared/upstream";
+
 export const tokenKey = "tts-auth";
 
 export function logout() {
   localStorage.removeItem(tokenKey);
-  location.replace("/#/login");
+  const [route, query] = (location.hash ?? "").split("?");
+  const site = route === "#/upstream" && enrollmentSite(new URLSearchParams(query));
+  location.replace(site ? `/#/login${enrollmentQuery(site)}` : "/#/login");
 }
 
 export async function apiResponse(

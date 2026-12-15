@@ -1,6 +1,6 @@
 # 囤囤鼠 · TunTunShu
 
-个人使用的 new-api 上游管理台。页面按站点 → 账号 → API Key → 上游模型排列，支持跨列搜索、下钻、分页、同步、签到和统一模型映射。「囤囤鼠脚本」提供快捷录入和上游账号登录。
+个人使用的 New API 和 Sub2API 上游管理台。页面按站点 → 账号 → API Key → 上游模型排列，支持跨列搜索、下钻、分页、同步、签到和统一模型映射。
 
 ## 开发和构建
 
@@ -17,6 +17,30 @@ npm start
 ```
 
 开发用 Vite，生产用 Node.js 加载 `dist/server/index.mjs`。构建输出 `dist/client`、`dist/server` 和 `dist/userscript`；部署时一起上传，并通过运行环境注入配置。管理页在 `/#/upstream`，登录页在 `/#/login`。
+
+## 上游录入
+
+新建或编辑站点时，填写 Origin 后点击「自动识别」可同时获取站点类型和名称。迁移版本 4 将已有站点归为 New API。切换站点类型前需要先处理已关联的账号。
+
+- **New API**：使用访问令牌，旧版令牌需同时填写用户 ID。
+- **Sub2API**：填写 `refresh_token` 即可保存，用户 ID 和默认名称由上游返回。余额取自账号资料，已用金额取自累计实际费用。管理页的「登录」打开上游控制台，使用浏览器当前的登录状态；需要验证时由上游引导登录。
+
+从后台安装「囤囤鼠脚本」后刷新控制台。脚本请求和自动更新会沿用安装时浏览器地址栏中的协议、域名和端口。若原先装过 2.1.2，升级时在扩展里切换到新版脚本，确保同一页面只有一个脚本实例。
+
+在 Sub2API 页面点击「快捷录入」会打开管理页的账号表单。保存后自动同步 Key 和模型；当上游明确返回空列表时，按可用分组创建默认 Key。重复录入同一用户可更新凭据，留空名称会保留已有名称。
+
+## 每小时批量任务
+
+外部调度平台使用 `Authorization: Bearer <AUTH_KEY>`，每小时按下表顺序发起 `POST`。每次请求返回 `202` 和 `taskId` 后，轮询 `GET /api/tasks/:taskId`，等 `done` 为 `true` 再启动下一步。结果包含 `total`、`success`、`failed`、`skipped` 和各项 `results`。任务在进程内执行，完成后保留一小时。
+
+| 顺序 | 接口 | 内容 |
+| --- | --- | --- |
+| 1 | `/api/tasks/site-check` | 检测已启用的站点 |
+| 2 | `/api/tasks/account-sync?skipModels=true` | 同步账号、余额、用量和 Key，将模型拉取留给第 4 步 |
+| 3 | `/api/tasks/account-checkin` | 签到；Sub2API 和当天已签到的 New API 账号计入 `skipped` |
+| 4 | `/api/tasks/key-model-sync` | 拉取已启用 Key 的模型 |
+
+账号检测会按需轮换 Sub2API 的两种令牌。JWT 缺失、过期、剩余有效期达到提前量，或距上次续期已满 22 小时，都会触发续期。提前量取 2 小时和 JWT 有效期一半中的较小值。比如 24 小时有效的 JWT，在第 22 小时开始续期。遇到「登录失败，需人工处理」时，在上游完成验证，再编辑账号填写新的 `refresh_token`。
 
 ## OpenAI 兼容网关
 
@@ -53,10 +77,8 @@ npm run db:import-legacy -- --final
 
 预览和最终导入各执行一次，成功后重试会跳过。最终导入在同一个事务里把预览业务表和任务日志移到 `tts_legacy_preview`，再从一致的旧库快照重建 `tts` 业务表。新版只查询 `tts`，因此旧服务在预览后删掉的记录只留在归档里。预览期间在新版做的业务修改也随预览表归档，正式切换后的任务日志从空表开始。旧 `public` 表保留原样；导入失败时，有效表、归档和完成标记一起回滚。
 
-可用独立的临时 PostgreSQL 实例验证导入流程。`TTS_TEST_PG_BIN` 指向 PostgreSQL 服务端的 `bin` 目录，测试会在本机临时目录初始化集群、通过 Unix socket 运行，并在结束后清理：
+可用独立的临时 PostgreSQL 实例验证迁移、旧库导入和上游同步流程。`TTS_TEST_PG_BIN` 指向 PostgreSQL 服务端的 `bin` 目录，测试会在本机临时目录初始化集群、通过 Unix socket 运行，并在结束后清理：
 
 ```sh
-TTS_TEST_PG_BIN=/path/to/postgresql/bin npm test -- src/server/db/import-legacy.test.ts
+TTS_TEST_PG_BIN=/path/to/postgresql/bin npm test
 ```
-
-从后台安装「囤囤鼠脚本」后刷新控制台。脚本请求和自动更新会沿用安装时浏览器地址栏中的协议、域名和端口。若原先装过 2.1.2，升级时在扩展里切换到新版脚本，确保同一页面只有一个脚本实例。

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useInfiniteScroll } from "ahooks";
 import { api } from "../../lib/api";
+import type { SiteType } from "../../../shared/upstream";
 
 export interface Row {
   id: string;
@@ -10,6 +11,8 @@ export interface Row {
   origin?: string;
   remark?: string;
   site_id?: string;
+  site_type?: SiteType;
+  site_origin?: string;
   site_name?: string;
   account_id?: string;
   account_name?: string;

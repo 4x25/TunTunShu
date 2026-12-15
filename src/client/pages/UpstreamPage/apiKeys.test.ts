@@ -10,26 +10,28 @@ import { createKeyGroupCache } from "./keyGroups";
 
 vi.mock("../../lib/api", () => ({ api: vi.fn() }));
 
+const groups = (...names: string[]) => names.map(name => ({ id: name, name }));
+
 it("shares pending group requests per account and retries after failure or expiry", async () => {
   const cache = createKeyGroupCache();
   const request = vi.mocked(api);
   const now = vi.spyOn(Date, "now").mockReturnValue(1000);
   try {
-    request.mockResolvedValueOnce({ groups: ["a"] })
+    request.mockResolvedValueOnce({ groups: groups("a") })
       .mockRejectedValueOnce(new Error("unavailable"))
-      .mockResolvedValueOnce({ groups: ["b"] })
-      .mockResolvedValueOnce({ groups: ["a2"] })
-      .mockResolvedValueOnce({ groups: ["b2"] });
+      .mockResolvedValueOnce({ groups: groups("b") })
+      .mockResolvedValueOnce({ groups: groups("a2") })
+      .mockResolvedValueOnce({ groups: groups("b2") });
     const first = cache.load("20");
     expect(cache.load("20")).toBe(first);
     await expect(cache.load("21")).rejects.toThrow("unavailable");
-    await expect(cache.load("21")).resolves.toEqual(["b"]);
-    await expect(cache.load("20")).resolves.toEqual(["a"]);
+    await expect(cache.load("21")).resolves.toEqual(groups("b"));
+    await expect(cache.load("20")).resolves.toEqual(groups("a"));
     cache.invalidate("20");
-    await expect(cache.load("20")).resolves.toEqual(["a2"]);
-    await expect(cache.load("21")).resolves.toEqual(["b"]);
+    await expect(cache.load("20")).resolves.toEqual(groups("a2"));
+    await expect(cache.load("21")).resolves.toEqual(groups("b"));
     now.mockReturnValue(1000 + 5 * 60_000);
-    await expect(cache.load("21")).resolves.toEqual(["b2"]);
+    await expect(cache.load("21")).resolves.toEqual(groups("b2"));
   } finally {
     now.mockRestore();
     request.mockReset();
@@ -51,7 +53,7 @@ it("requires an account and a non-auto group, then selects the new key and follo
   let created = false;
   vi.mocked(api).mockImplementation(async (path, options) => {
     if (path === "/models") return [];
-    if (path === "/accounts/20/groups") return { groups: ["auto", "vip", "regular"] };
+    if (path === "/accounts/20/groups") return { groups: groups("auto", "vip", "regular") };
     if (path === "/api-keys" && options?.method === "POST") {
       created = true;
       return { id: key.id };

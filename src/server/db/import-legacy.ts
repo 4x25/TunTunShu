@@ -2,12 +2,14 @@ import type { Sql } from "postgres";
 import { originInput } from "../newapi.ts";
 import {
   addTimestamps,
+  addKeySnapshotVersion,
+  addUpstreamTypes,
   businessTables,
   createBusinessTables,
   createTaskLogs,
 } from "./business-tables.ts";
 
-const targetTables = [...businessTables, "system_task_logs"];
+const targetTables = [...businessTables, "system_task_logs", "sub2api_enrollments"];
 const finalSnapshot = "final_snapshot";
 
 export function importLegacy(db: Sql, final = false) {
@@ -53,7 +55,9 @@ export function importLegacy(db: Sql, final = false) {
       }
       await createBusinessTables(tx);
       await createTaskLogs(tx);
-      await addTimestamps(tx, targetTables);
+      await addTimestamps(tx, [...businessTables, "system_task_logs"]);
+      await addUpstreamTypes(tx);
+      await addKeySnapshotVersion(tx);
     }
     // Older snapshots may have only updated_at (settings) or neither timestamp.
     const columns = await tx<{ table_name: string; column_name: string }[]>`

@@ -1,4 +1,4 @@
-export const scriptVersion = "3.0.1";
+export const scriptVersion = "3.1.0";
 export const scriptPath = "/tuntunshu.user.js";
 
 export function scriptUrl(origin: string, key: string) {

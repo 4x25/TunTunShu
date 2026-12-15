@@ -50,13 +50,14 @@ import { Icon } from "@iconify/react";
 import { useDebounceFn, useLatest } from "ahooks";
 import { useLocation, useNavigationType, useOutletContext, useSearchParams } from "react-router";
 import { scriptUrl, scriptVersion } from "../../../shared/script";
+import { enrollmentSite, siteLabels } from "../../../shared/upstream";
 import { api, tokenKey } from "../../lib/api";
 import { ResourceDialog, type Edit } from "./ResourceDialog";
 import { createKeyGroupCache } from "./keyGroups";
 import { ModelDiagnosticDialog } from "./ModelDiagnosticDialog";
 import { ResourceConnections } from "./ResourceConnections";
 import { useResourceLocate, type ResourcePath } from "./locate";
-import { batchLabels, useBatchTask, type BatchKind } from "./useBatchTask";
+import { batchLabels, useBatchTask, useEnrollmentSync, type BatchKind } from "./useBatchTask";
 import { diagnosticLabels, useModelDiagnostic } from "./useModelDiagnostic";
 import brandIcons from "./endpoint-icons.json";
 import { usePage, type Row, type UpstreamListCache } from "./usePage";
@@ -99,6 +100,7 @@ type StatusChip = { label: string; color: ChipProps["color"] };
 const unknownStatus: StatusChip = { label: "未知", color: "default" };
 const statuses: Partial<Record<string, StatusChip>> = {
   healthy: { label: "正常", color: "success" },
+  unavailable: { label: "上游暂不可用", color: "warning" },
   unknown: unknownStatus,
   invalid: { label: "失效", color: "danger" },
   down: { label: "异常", color: "danger" },
@@ -122,6 +124,7 @@ const checkinColors: Partial<Record<keyof typeof checkinIcons, string>> = {
   需手动: "text-warning",
 };
 const authErrors: Record<string, string> = {
+  manual_required: "登录失败，需人工处理",
   ACCESS_TOKEN_LEGACY_RETIRED: "旧令牌已废弃，请重新录入",
   ACCESS_TOKEN_EXPIRED: "令牌已过期",
   ACCESS_TOKEN_SCOPE_DENIED: "访问令牌缺少权限",
@@ -328,6 +331,13 @@ function installScript() {
 }
 
 async function openUpstream(row: Row) {
+  if (row.site_type === "sub2api") {
+    const site = URL.parse(row.site_origin ?? "");
+    if (!site || !["http:", "https:"].includes(site.protocol) || site.href !== `${site.origin}/`)
+      throw new Error("站点 Origin 无效");
+    window.open(`${site.origin}/dashboard`, "_blank", "noopener,noreferrer");
+    return;
+  }
   const tab = window.open("about:blank", "_blank");
   if (!tab) throw new Error("浏览器拦截了新标签页");
   tab.opener = null;
@@ -839,7 +849,7 @@ function ResourceColumn({
                 {!isModel && (
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex-1 text-xs text-muted [overflow-wrap:anywhere]">
-                      {isSite && <p>{row.origin}</p>}
+                      {isSite && <p>{row.site_type && `${siteLabels[row.site_type]} · `}{row.origin}</p>}
                       {isAccount && (
                         <>
                           <p>
@@ -897,10 +907,11 @@ function ResourceColumn({
                           <RowAction
                             separator
                             label="登录"
+                            detail={row.site_type === "sub2api" ? "使用浏览器当前账号打开 Sub2API 控制台" : undefined}
                             pending={pending("登录")}
                             onPress={() => {
                               if (
-                                Reflect.get(
+                                row.site_type !== "sub2api" && Reflect.get(
                                   window,
                                   "__TTS_UPSTREAM_LOGIN_SCRIPT__",
                                 ) !== scriptVersion
@@ -927,6 +938,7 @@ function ResourceColumn({
                             detail={
                               pending("签到")
                                 ? "验证中…"
+                                : checkin === "未开放" ? "站点未开放签到"
                                 : row.checked_today && row.checkin_date
                                   ? `${row.checkin_date} ${row.checkin_quota ?? ""}`.trim()
                                   : row.checkin_message
@@ -1150,11 +1162,17 @@ export default function UpstreamPage() {
   const [silentRevisions, setSilentRevisions] = useState<
     Partial<Record<ColumnPath, number>>
   >({});
+  const siteId = search.get("site"),
+    accountId = search.get("account"),
+    keyId = search.get("key");
   const [resourceDialog, setResourceDialog] = useState<{
     edit: Edit;
     isOpen: boolean;
     key: number;
-  } | null>(null);
+  } | null>(() => {
+    const site = enrollmentSite(search);
+    return site ? { edit: { path: "accounts", siteId: site, quickEntry: true }, isOpen: true, key: 1 } : null;
+  });
   const [models, setModels] = useState<Model[]>([]);
   const [keyGroups] = useState(createKeyGroupCache);
   const refresh = () => setRevision((current) => current + 1);
@@ -1165,17 +1183,33 @@ export default function UpstreamPage() {
       for (const path of paths) next[path] = (next[path] ?? 0) + 1;
       return next;
     });
+  const watchSync = useEnrollmentSync(() => refreshColumns("accounts", "api-keys", "upstream-models"));
   const openResourceDialog = (edit: Edit) =>
     setResourceDialog((current) => ({
       edit,
       isOpen: true,
       key: (current?.key ?? 0) + 1,
     }));
-  const closeResourceDialog = () =>
+  const closeResourceDialog = (savedId?: string) => {
+    const edit = resourceDialog?.edit;
     setResourceDialog((current) => current && { ...current, isOpen: false });
-  const siteId = search.get("site"),
-    accountId = search.get("account"),
-    keyId = search.get("key");
+    if (!edit) return;
+    const selectSaved = savedId && !edit.row && edit.path !== "models";
+    if (!selectSaved && !edit.quickEntry) return;
+    setSearch((previous) => {
+      const next = new URLSearchParams(previous);
+      next.delete("enroll");
+      if (selectSaved) {
+        next.delete("key");
+        if (edit.path === "sites") {
+          next.set("site", savedId);
+          next.delete("account");
+        } else if (edit.path === "api-keys") next.set("key", savedId);
+        else next.set("account", savedId);
+      }
+      return next;
+    }, { replace: edit.quickEntry });
+  };
   useEffect(() => {
     const controller = new AbortController();
     void api<Model[]>("/models", { signal: controller.signal })
@@ -1272,25 +1306,16 @@ export default function UpstreamPage() {
           edit={resourceDialog.edit}
           isOpen={resourceDialog.isOpen}
           loadGroups={keyGroups.load}
-          close={closeResourceDialog}
-          saved={(id, warning) => {
+          close={() => closeResourceDialog()}
+          saved={({ id, warning, updated, taskId }) => {
             const { edit } = resourceDialog;
             if (edit.path === "sites") keyGroups.clear();
             if (edit.path === "accounts" && id) keyGroups.invalidate(id);
-            if (id && !edit.row && edit.path !== "models")
-              setSearch((previous) => {
-                const next = new URLSearchParams(previous);
-                next.delete("key");
-                if (edit.path === "sites") {
-                  next.set("site", id);
-                  next.delete("account");
-                } else if (edit.path === "api-keys") next.set("key", id);
-                else next.set("account", id);
-                return next;
-              });
-            closeResourceDialog();
+            closeResourceDialog(id);
             refresh();
+            if (taskId) watchSync(taskId);
             if (warning) toast.warning(warning);
+            else if (edit.quickEntry) toast.success(updated ? "已更新" : "已录入");
             else toast.success("已保存");
           }}
         />
