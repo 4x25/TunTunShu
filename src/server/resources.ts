@@ -60,7 +60,6 @@ const accountForm = z.object({
   userId: id.optional(),
   accessToken: text.optional(),
   refreshToken: z.string().trim().min(1).max(4096).optional(),
-  quickEntry: z.boolean().optional(),
   name: text.nullish(),
   enabled,
 });
@@ -159,7 +158,7 @@ async function findUpstreamToken(auth: AccountAuth, secret: string) {
   throw new Missing("上游 Key 已不存在");
 }
 
-async function syncKeys(accountId: string, auth: ManagedAccount, quickEntry: boolean) {
+async function syncKeys(accountId: string, auth: ManagedAccount) {
   const db = database();
   const local = await db<
     { id: string | null; upstream_token_id: string | null; key: string | null; key_snapshot_version: string }[]
@@ -170,9 +169,9 @@ async function syncKeys(accountId: string, auth: ManagedAccount, quickEntry: boo
   const snapshot = local.filter((row): row is typeof row & { id: string; key: string } => row.id !== null && row.key !== null);
   const known = new Map(snapshot.map((row) => [row.upstream_token_id, row.key]));
   const existingIds = new Set(snapshot.map((row) => row.id));
-  const { tokens, creationError } = auth.site_type === "sub2api"
-    ? await subSnapshot(auth, quickEntry)
-    : { tokens: await listTokens(auth), creationError: undefined };
+  const tokens = auth.site_type === "sub2api"
+    ? await subSnapshot(auth)
+    : await listTokens(auth);
   const values = tokens.map((token) => ({
     ...token,
     key:
@@ -215,15 +214,11 @@ async function syncKeys(accountId: string, auth: ManagedAccount, quickEntry: boo
     await tx`update tts.accounts set key_snapshot_version=key_snapshot_version+1 where id=${accountId}`;
     return { newKeys: added, removedKeys: removed.count };
   });
-  return { count: values.length, newKeys, removedKeys, creationError };
+  return { count: values.length, newKeys, removedKeys };
 }
 
-async function subSnapshot(auth: ManagedAccount, quickEntry: boolean) {
-  const { current, tokens } = await readSub(auth, async current => ({ current, tokens: await sub.listTokens(current) }));
-  if (!quickEntry || tokens.length) return { tokens, creationError: undefined };
-  const creationError = await sub.createDefaultKeys(current);
-  // Import any successful writes even if a subsequent group failed.
-  return { tokens: await readSub(current, sub.listTokens), creationError };
+async function subSnapshot(auth: ManagedAccount) {
+  return readSub(auth, sub.listTokens);
 }
 
 async function modelSync(keyId: string) {
@@ -501,10 +496,8 @@ resources.patch("/sites/:id", async (c) => {
   return c.json(row);
 });
 
-function syncEnrolledAccount(siteId: string, id: string, quickEntry = false) {
-  return startTask(`account-enrollment:${id}`, [{ siteId, id }], async () =>
-    (await accountSync(id, "all", quickEntry)).ok ? "success" : "failed",
-  );
+function syncEnrolledAccount(siteId: string, id: string) {
+  void withSite(siteId, () => accountSync(id, "all")).catch(() => undefined);
 }
 
 resources.post("/accounts", async (c) => {
@@ -517,8 +510,8 @@ resources.post("/accounts", async (c) => {
     const { refreshToken, siteId } = form;
     if (!refreshToken || form.accessToken || form.userId) throw new Invalid("请填写 Sub2API Refresh Token");
     const result = await withSite(siteId, () => enrollSub(siteId, site.origin, refreshToken, form.name));
-    const taskId = syncEnrolledAccount(siteId, result.id, form.quickEntry);
-    return c.json({ success: true, ...result, taskId });
+    syncEnrolledAccount(siteId, result.id);
+    return c.json({ success: true, ...result });
   }
   const { accessToken } = form;
   if (!accessToken || form.refreshToken) throw new Invalid("请填写 New API 访问令牌");
@@ -578,9 +571,8 @@ resources.patch("/accounts/:id", async (c) => {
       const row = await patch("accounts", accountId, {
         name: form.refreshToken ? undefined : form.name ?? undefined, enabled: form.enabled,
       });
-      return form.refreshToken
-        ? { ...row, taskId: syncEnrolledAccount(current.site_id, accountId) }
-        : row;
+      if (form.refreshToken) syncEnrolledAccount(current.site_id, accountId);
+      return row;
     }
     if (form.refreshToken) throw new Invalid("请使用 New API 访问令牌");
     let userId = form.userId;
@@ -756,7 +748,7 @@ resources.post("/accounts/:id/probe-name", async (c) => {
   });
 });
 
-async function accountSync(accountId: string, models: "new" | "all" | "skip" = "new", quickEntry = false) {
+async function accountSync(accountId: string, models: "new" | "all" | "skip" = "new") {
   const auth = await accountAuth(accountId);
   const db = database();
   const verified = verifiedAccount(auth);
@@ -787,7 +779,7 @@ async function accountSync(accountId: string, models: "new" | "all" | "skip" = "
         throw error;
       }
     })(),
-    verified.then(({ auth }) => syncKeys(accountId, auth, quickEntry)),
+    verified.then(({ auth }) => syncKeys(accountId, auth)),
   ]);
   const keySync = result[1].status === "fulfilled" ? result[1].value : null;
   // Removed keys can cascade to their models.
@@ -807,9 +799,8 @@ async function accountSync(accountId: string, models: "new" | "all" | "skip" = "
         modelsMayHaveChanged = true;
     }
   }
-  const ok = !keySync?.creationError && result.every((part) => part.status === "fulfilled");
+  const ok = result.every((part) => part.status === "fulfilled");
   const failures = new Map<string, string[]>();
-  if (keySync?.creationError) failures.set(keySync.creationError.message, ["默认 Key 创建"]);
   for (const [phase, part] of [
     ["账号资料", result[0]],
     ["Key 同步", result[1]],

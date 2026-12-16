@@ -18,37 +18,6 @@ type Task = {
   done: boolean;
 };
 
-// Enrollment completes before the initial balance, Key and model sync finishes.
-export function useEnrollmentSync(refresh: () => void) {
-  const pending = useRef(new Set<AbortController>());
-  useEffect(() => {
-    const controllers = pending.current;
-    return () => {
-      for (const controller of controllers) controller.abort();
-      controllers.clear();
-    };
-  }, []);
-
-  return function watch(taskId: string) {
-    const controller = new AbortController();
-    pending.current.add(controller);
-    const { signal } = controller;
-    let timer: ReturnType<typeof setTimeout>;
-    signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
-    async function poll() {
-      const task = await api<Task>(`/tasks/${taskId}`, { signal }).catch(() => null);
-      if (signal.aborted) return;
-      if (task && !task.done) {
-        timer = setTimeout(poll, 900);
-        return;
-      }
-      pending.current.delete(controller);
-      refresh();
-    }
-    void poll();
-  };
-}
-
 export function useBatchTask(refresh: () => void) {
   const cancel = useRef<(() => void) | null>(null);
   useEffect(() => () => cancel.current?.(), []);

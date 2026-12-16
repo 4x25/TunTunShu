@@ -25,7 +25,6 @@ export function userscriptRoute(loadScript: () => Promise<string>) {
       "// @description  快捷录入 New API 和 Sub2API 站点与账号",
       "// @match        *://*/*",
       "// @grant        GM_xmlhttpRequest",
-      "// @grant        GM_openInTab",
       "// @grant        unsafeWindow",
       `// @connect      ${url.hostname}`,
       `// @updateURL    ${url}`,

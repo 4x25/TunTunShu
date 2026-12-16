@@ -9,9 +9,9 @@ import { TTS_UPSTREAM_UI as capsule } from "./capsule.ts";
 import { resolveAuth } from "./auth.ts";
 import { ensureAccessToken } from "./access-token.ts";
 import { ensureApiKeys } from "./api-keys.ts";
+import { currentSub2ApiAuth, currentSub2ApiRefreshToken, ensureSub2ApiKeys } from "./sub2api.ts";
 import { toast } from "./toast.ts";
-import { enrollmentQuery, identifySite, type SiteInfo } from "../shared/upstream.ts";
-import { config } from "./config.ts";
+import { identifySite, type SiteInfo } from "../shared/upstream.ts";
 
 export function detectUpstream() {
   return identifySite(async path => {
@@ -36,11 +36,46 @@ export async function runQuickEntry(site: SiteInfo) {
   running = true;
   try {
     if (site.siteType === "sub2api") {
-      capsule.progress("保存站点…", 50);
+      capsule.progress("验证登录…", 5);
+      const auth = await currentSub2ApiAuth();
+      const previous = await findRecordedAccount(auth.userId);
+      if (
+        previous &&
+        !confirm(
+          "该账号已录入。继续将使用当前 Sub2API 登录态更新囤囤鼠保存的 Refresh Token，继续吗？",
+        )
+      )
+        return;
+
+      capsule.progress("检查 API Key…", 30);
+      let keySummary = "";
+      let keyWarning = "";
+      try {
+        const keys = await ensureSub2ApiKeys(auth);
+        keySummary = keys.created
+          ? `已创建 ${keys.created} 个 API Key`
+          : `已有 ${keys.existing} 个 API Key`;
+      } catch (error) {
+        keyWarning = error instanceof Error ? error.message : "API Key 检查或创建失败";
+      }
+
+      capsule.progress("保存站点…", 60);
       const siteId = await saveSite(site);
-      const url = new URL(config.baseUrl);
-      url.hash = `/upstream${enrollmentQuery(siteId)}`;
-      GM_openInTab(url.href, { active: true });
+      capsule.progress("保存账号…", 85);
+      const refreshToken = currentSub2ApiRefreshToken(auth.userId);
+      const accountId = savedId(
+        await tts("POST", "/api/accounts", {
+          siteId,
+          siteOrigin: location.origin,
+          refreshToken,
+        }),
+        "保存账号",
+      );
+      if (keyWarning) {
+        toast(`${previous ? "已更新" : "已录入"}账号 ${accountId}；API Key 检查失败：${keyWarning}`, false);
+      } else {
+        toast(`${previous ? "已更新" : "已录入"} · ${keySummary}`, true);
+      }
       return;
     }
     capsule.progress("验证登录…", 5);

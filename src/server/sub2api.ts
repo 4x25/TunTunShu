@@ -160,24 +160,6 @@ export async function createKey(auth: AccountAuth, form: { group: string; name?:
   return item ? checkedKey(auth, item) : null;
 }
 
-export async function createDefaultKeys(auth: AccountAuth) {
-  const groups = await keyGroups(auth);
-  let failure: UpstreamError | undefined;
-  for (const { id, name } of groups) {
-    try {
-      await request(auth.origin, "/api/v1/keys", auth.access_token, "POST", {
-        name: defaultKeyName(name), group_id: Number(id),
-      });
-    } catch (error) {
-      if (!(error instanceof UpstreamError)) throw error;
-      failure = error;
-      // Only a rejected group's input is local to that group. Never replay a write.
-      if (error.status !== 400) break;
-    }
-  }
-  return failure;
-}
-
 export async function updateKey(auth: AccountAuth, id: string, form: { enabled: boolean } | { group: string; name?: string }) {
   const patch = "enabled" in form
     ? { status: form.enabled ? "active" : "inactive" } : await keySettings(auth, form);

@@ -57,7 +57,7 @@ import { createKeyGroupCache } from "./keyGroups";
 import { ModelDiagnosticDialog } from "./ModelDiagnosticDialog";
 import { ResourceConnections } from "./ResourceConnections";
 import { useResourceLocate, type ResourcePath } from "./locate";
-import { batchLabels, useBatchTask, useEnrollmentSync, type BatchKind } from "./useBatchTask";
+import { batchLabels, useBatchTask, type BatchKind } from "./useBatchTask";
 import { diagnosticLabels, useModelDiagnostic } from "./useModelDiagnostic";
 import brandIcons from "./endpoint-icons.json";
 import { usePage, type Row, type UpstreamListCache } from "./usePage";
@@ -1187,7 +1187,6 @@ export default function UpstreamPage() {
       for (const path of paths) next[path] = (next[path] ?? 0) + 1;
       return next;
     });
-  const watchSync = useEnrollmentSync(() => refreshColumns("accounts", "api-keys", "upstream-models"));
   const openResourceDialog = (edit: Edit) =>
     setResourceDialog((current) => ({
       edit,
@@ -1311,13 +1310,12 @@ export default function UpstreamPage() {
           isOpen={resourceDialog.isOpen}
           loadGroups={keyGroups.load}
           close={() => closeResourceDialog()}
-          saved={({ id, warning, updated, taskId }) => {
+          saved={({ id, warning, updated }) => {
             const { edit } = resourceDialog;
             if (edit.path === "sites") keyGroups.clear();
             if (edit.path === "accounts" && id) keyGroups.invalidate(id);
             closeResourceDialog(id);
             refresh();
-            if (taskId) watchSync(taskId);
             if (warning) toast.warning(warning);
             else if (edit.quickEntry) toast.success(updated ? "已更新" : "已录入");
             else toast.success("已保存");

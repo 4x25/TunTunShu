@@ -84,10 +84,10 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  async function enroll(quickEntry = false) {
-    const result = await api("/accounts", "POST", { siteId: "1", refreshToken: `rt-${rotations}`, quickEntry });
+  async function enroll() {
+    const result = await api("/accounts", "POST", { siteId: "1", refreshToken: `rt-${rotations}` });
+    expect(result).not.toHaveProperty("taskId");
     await withSite("1", async () => {});
-    expect(await api(`/tasks/${result.taskId}`)).toMatchObject({ total: 1, done: true, success: 1 });
     return result;
   }
 
@@ -121,23 +121,20 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     expect(JSON.stringify(await db()`select message from tts.system_task_logs`)).not.toMatch(/jwt-|rt-|synthetic-key/);
   });
 
-  it("reuses the staged enrollment on retry, verifies replacements and creates defaults only on empty quick entry", async () => {
+  it("does not create default API Keys in the service when enrolling an account", async () => {
     keys = [];
-    fetch.mockResolvedValueOnce(ok(pair(1))).mockResolvedValueOnce(new Response(null, { status: 503 }));
-    await api("/accounts", "POST", { siteId: "1", refreshToken: "rt-0" }, 502);
-    rotations = 1;
-    expect(await api("/accounts", "POST", { siteId: "1", refreshToken: "rt-0", quickEntry: true }))
-      .toMatchObject({ id: "1", updated: false });
+    const result = await api("/accounts", "POST", { siteId: "1", refreshToken: "rt-0" });
+    expect(result).toMatchObject({ id: "1", updated: false });
+    expect(result).not.toHaveProperty("taskId");
     await withSite("1", async () => {});
-    expect(keys).toMatchObject([{ group_id: 12, name: "DEFAULT - Premium" }]);
-    await api("/accounts/1", "PATCH", { name: "Custom account" });
-    expect(await enroll(true)).toMatchObject({ id: "1", updated: true });
-    expect(keys).toHaveLength(1);
-    expect((await api("/accounts")).items).toMatchObject([{ name: "Custom account" }]);
-    fetch.mockResolvedValueOnce(ok(pair(3))).mockResolvedValueOnce(ok({ ...user, id: 8 }));
-    await api("/accounts/1", "PATCH", { refreshToken: "different-user" }, 409);
-    expect(await db()`select refresh_token from tts.accounts`).toEqual([{ refresh_token: "rt-2" }]);
-    await api("/sites/1", "PATCH", { siteType: "new_api" }, 409);
+    expect(keys).toEqual([]);
+    expect((await api("/api-keys")).totalCount).toBe(0);
+    expect((await api("/upstream-models")).totalCount).toBe(0);
+
+    const updated = await api("/accounts/1", "PATCH", { refreshToken: "rt-1" });
+    expect(updated).toMatchObject({ id: "1" });
+    expect(updated).not.toHaveProperty("taskId");
+    await withSite("1", async () => {});
   });
 
   it("serializes rotation across workers, handles an early expiry and pauses after a lost response", async () => {
@@ -269,31 +266,6 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     expect(writes).toEqual([]);
     expect(await db()`select key,upstream_status from tts.api_keys where id=1`)
       .toEqual([{ key: "synthetic-key", upstream_status: 1 }]);
-  });
-
-  it.each([false, true])("reports rejected default Key writes and imports successful groups (partial=%s)", async partial => {
-    keys = [];
-    const upstream = fetch.getMockImplementation()!;
-    const operations = new Set<string>();
-    fetch.mockImplementation(async (url, options) => {
-      const path = new URL(String(url)).pathname;
-      if (path === "/api/v1/groups/available" && partial)
-        return ok([{ id: 12, name: "Premium" }, { id: 13, name: "Other" }]);
-      if (path === "/api/v1/keys" && options?.method === "POST") {
-        const operation = new Headers(options.headers).get("Idempotency-Key");
-        if (operation) operations.add(operation);
-        if (!partial || JSON.parse(String(options.body)).group_id === 13)
-          return Response.json({ code: 400, reason: "API_KEY_UNAVAILABLE" }, { status: 400 });
-      }
-      return upstream(url, options);
-    });
-    const { taskId } = await api("/accounts", "POST", { siteId: "1", refreshToken: "rt-0", quickEntry: true });
-    await withSite("1", async () => {});
-    expect(await api(`/tasks/${taskId}`)).toMatchObject({ done: true, failed: 1, success: 0 });
-    expect((await api("/accounts")).totalCount).toBe(1);
-    expect(operations.size).toBe(partial ? 2 : 1);
-    expect((await api("/api-keys")).totalCount).toBe(partial ? 1 : 0);
-    expect((await api("/upstream-models")).totalCount).toBe(partial ? 1 : 0);
   });
 
   it("keeps a populated site bound to the origin its accounts were enrolled against", async () => {

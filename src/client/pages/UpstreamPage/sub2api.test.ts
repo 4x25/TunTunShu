@@ -31,9 +31,6 @@ async function mount(path: string, updated = false) {
   vi.stubGlobal("__TTS_UPSTREAM_LOGIN_SCRIPT__", scriptVersion);
   vi.spyOn(toast, "success").mockReturnValue("");
   let enrolled = false;
-  let synced = false;
-  let finishSync!: () => void;
-  const completion = new Promise<void>(resolve => { finishSync = resolve; });
   vi.mocked(api).mockImplementation(async (url, options) => {
     if (url === "/models") return [];
     if (url === `/sites/${site.id}`) return site;
@@ -41,16 +38,11 @@ async function mount(path: string, updated = false) {
     if (url === "/sites" && options?.method === "POST") return { id: site.id };
     if (url === "/accounts" && options?.method === "POST") {
       enrolled = true;
-      return { id: account.id, updated, taskId: "sync-task" };
+      return { id: account.id, updated };
     }
     if (url === `/accounts/${account.id}/login-ticket` && options?.method === "POST")
       return { ticket: "a".repeat(43) };
-    if (url === "/tasks/sync-task") {
-      await completion;
-      synced = true;
-      return { done: true };
-    }
-    const items = enrolled && url.startsWith("/accounts?") ? [synced ? account : { ...account, used_quota: "0" }] : [];
+    const items = enrolled && url.startsWith("/accounts?") ? [account] : [];
     return { items, totalCount: items.length, pageIndex: 1 };
   });
   const router = createMemoryRouter([{ path: "*", element: createElement(AppRoutes) }], { initialEntries: [path] });
@@ -58,7 +50,7 @@ async function mount(path: string, updated = false) {
   document.body.append(container);
   const root = createRoot(container);
   await act(async () => root.render(createElement(RouterProvider, { router })));
-  return { router, finishSync, async close() {
+  return { router, async close() {
     await act(async () => root.unmount());
     container.remove();
     router.dispose();
@@ -93,7 +85,7 @@ it("detects the type and name together, then saves the selection", async () => {
   }
 });
 
-it.each([false, true])("resumes quick entry after login and only reports enrollment (updated=%s)", async updated => {
+it.each([false, true])("saves a Sub2API account without task polling (updated=%s)", async updated => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: true })));
   const tab = { opener: null, location: { replace: vi.fn() }, close: vi.fn() } as unknown as Window;
   const open = vi.spyOn(window, "open").mockReturnValue(tab);
@@ -107,8 +99,6 @@ it.each([false, true])("resumes quick entry after login and only reports enrollm
     expect(document.querySelector("form")?.textContent).not.toMatch(/用户 ID|自动获取/);
     await act(async () => save().click());
     expect(page.router.state.location.search).toBe(`?site=${site.id}&account=${account.id}`);
-    expect(document.querySelector('[data-resource-row="accounts"]')?.textContent).toContain("已用 $0.00");
-    await act(async () => page.finishSync());
     expect(toast.success).toHaveBeenCalledExactlyOnceWith(updated ? "已更新" : "已录入");
     const row = document.querySelector('[data-resource-row="accounts"]')!;
     expect(row.textContent).toContain("余 $8.13 · 已用 $1.23");
@@ -120,8 +110,9 @@ it.each([false, true])("resumes quick entry after login and only reports enrollm
     expect(vi.mocked(api)).toHaveBeenCalledWith(`/accounts/${account.id}/login-ticket`, { method: "POST" });
     expect(vi.mocked(api).mock.calls.filter(([url]) => url.startsWith("/accounts") && !url.includes("?") && !url.endsWith("/login-ticket")))
       .toEqual([["/accounts", { method: "POST", body: JSON.stringify({
-        name: null, siteId: site.id, siteOrigin: origin, refreshToken: "synthetic-refresh", quickEntry: true,
+        name: null, siteId: site.id, siteOrigin: origin, refreshToken: "synthetic-refresh",
       }) }]]);
+    expect(vi.mocked(api).mock.calls.some(([url]) => url.startsWith("/tasks/"))).toBe(false);
   } finally {
     await page.close();
   }

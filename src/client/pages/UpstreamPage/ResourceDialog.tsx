@@ -24,7 +24,7 @@ export type Edit = {
   modelTarget?: string;
 };
 
-type SaveResult = { id?: string; warning?: string; updated?: boolean; taskId?: string };
+type SaveResult = { id?: string; warning?: string; updated?: boolean };
 
 export function ResourceDialog({
   edit,
@@ -134,7 +134,7 @@ export function ResourceDialog({
                 siteOrigin: accountOrigin,
                 ...(requiresUserId ? { userId: userId.trim() } : {}),
                 ...(isSubAccount
-                  ? { refreshToken: accessToken.trim() || undefined, quickEntry: edit.quickEntry }
+                  ? { refreshToken: accessToken.trim() || undefined }
                   : { accessToken: accessToken.trim() || undefined }),
               }
             : isKey
