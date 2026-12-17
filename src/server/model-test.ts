@@ -1,4 +1,4 @@
-import { generateText, jsonSchema, tool } from "ai";
+import { jsonSchema, streamText, tool, type ToolSet } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
@@ -6,7 +6,7 @@ import { database } from "./db/client.ts";
 import { originInput } from "./newapi.ts";
 import type { EndpointType, TestKind, TestResult, TestToolCall } from "../shared/model-diagnostics.ts";
 import type { ModelTarget } from "./model-target.ts";
-import { TEST_IMAGES } from "./model-test-images.ts";
+import { TEST_IMAGES, type TestImage } from "./model-test-images.ts";
 import { redactSecret } from "./fingerprint/sample.ts";
 
 // ── 小工具 ────────────────────────────────────────────────────────────
@@ -117,18 +117,62 @@ export function buildModel(
 }
 
 type Model = ReturnType<typeof buildModel>;
+interface DiagnosticInput {
+  prompt: string;
+  image?: TestImage;
+  tools?: ToolSet;
+}
 interface CaseOut {
   text: string;
   toolCalls: TestToolCall[];
 }
-interface CaseSpec {
-  prompt: string;
-  imageLabel?: string;
-  run: (model: Model, signal: AbortSignal) => Promise<CaseOut>;
+interface CaseSpec extends DiagnosticInput {
   judge: (out: CaseOut) => { pass: boolean; reason: string };
 }
 
 const MAX_OUTPUT_TOKENS = 300;
+
+/** 所有诊断都以流式请求上游，由 SDK 拼合文本和工具参数。 */
+export async function streamDiagnostic(
+  model: Model,
+  { prompt, image, tools }: DiagnosticInput,
+  options: {
+    signal: AbortSignal;
+    maxOutputTokens: number;
+    onText?: (delta: string) => void;
+  },
+) {
+  let streamError: unknown;
+  const result = streamText({
+    model,
+    messages: [{
+      role: "user",
+      content: image ? [
+        { type: "text", text: prompt },
+        { type: "file", data: b64ToBytes(image.data), mediaType: image.mediaType },
+      ] : prompt,
+    }],
+    tools,
+    toolChoice: tools ? "auto" : undefined,
+    maxOutputTokens: options.maxOutputTokens,
+    maxRetries: 0,
+    abortSignal: options.signal,
+    onChunk: ({ chunk }) => {
+      if (chunk.type === "text-delta") options.onText?.(chunk.text);
+    },
+    onError: ({ error }) => { streamError ??= error; },
+  });
+  // 首包失败时 SDK 可能只抛出“无输出”，流中途报错时也可能返回部分结果。
+  // 两种情况都优先保留上游原始错误，交给调用方提取状态码并脱敏。
+  const step = await Promise.resolve(result.finalStep).catch((error) => {
+    throw streamError ?? error;
+  });
+  if (streamError != null) throw streamError;
+  if (step.finishReason === "interrupted" || step.finishReason === "error") {
+    throw new Error("流式输出未完整结束");
+  }
+  return step;
+}
 
 // ── 三类随机测试用例 ───────────────────────────────────────────────────
 function buildCase(kind: TestKind): CaseSpec {
@@ -143,16 +187,6 @@ function buildCase(kind: TestKind): CaseSpec {
       ]);
       return {
         prompt,
-        run: async (model, signal) => {
-          const r = await generateText({
-            model,
-            messages: [{ role: "user", content: prompt }],
-            maxOutputTokens: MAX_OUTPUT_TOKENS,
-            maxRetries: 0,
-            abortSignal: signal,
-          });
-          return { text: r.text ?? "", toolCalls: [] };
-        },
         judge: (out) => {
           const pass = norm(out.text).includes(norm(expect));
           return {
@@ -172,16 +206,6 @@ function buildCase(kind: TestKind): CaseSpec {
     ]);
     return {
       prompt,
-      run: async (model, signal) => {
-        const r = await generateText({
-          model,
-          messages: [{ role: "user", content: prompt }],
-          maxOutputTokens: MAX_OUTPUT_TOKENS,
-          maxRetries: 0,
-          abortSignal: signal,
-        });
-        return { text: r.text ?? "", toolCalls: [] };
-      },
       judge: (out) => {
         const pass = norm(out.text).includes(norm(code));
         return {
@@ -204,27 +228,7 @@ function buildCase(kind: TestKind): CaseSpec {
     ]);
     return {
       prompt,
-      imageLabel: img.label,
-      run: async (model, signal) => {
-        const r = await generateText({
-          model,
-          messages: [{
-            role: "user",
-            content: [
-              { type: "text", text: prompt },
-              {
-                type: "file",
-                data: b64ToBytes(img.data),
-                mediaType: img.mediaType,
-              },
-            ],
-          }],
-          maxOutputTokens: MAX_OUTPUT_TOKENS,
-          maxRetries: 0,
-          abortSignal: signal,
-        });
-        return { text: r.text ?? "", toolCalls: [] };
-      },
+      image: img,
       judge: (out) => {
         const hit = img.answers.find((a) => norm(out.text).includes(norm(a)));
         return {
@@ -258,24 +262,7 @@ function buildCase(kind: TestKind): CaseSpec {
     };
     return {
       prompt,
-      run: async (model, signal) => {
-        const r = await generateText({
-          model,
-          messages: [{ role: "user", content: prompt }],
-          tools,
-          toolChoice: "auto",
-          maxOutputTokens: MAX_OUTPUT_TOKENS,
-          maxRetries: 0,
-          abortSignal: signal,
-        });
-        return {
-          text: r.text ?? "",
-          toolCalls: (r.toolCalls ?? []).map((t) => ({
-            name: t.toolName,
-            input: t.input,
-          })),
-        };
-      },
+      tools,
       judge: (out) => {
         const call = out.toolCalls.find((c) => c.name === "get_weather");
         if (!call) {
@@ -316,24 +303,7 @@ function buildCase(kind: TestKind): CaseSpec {
   };
   return {
     prompt,
-    run: async (model, signal) => {
-      const r = await generateText({
-        model,
-        messages: [{ role: "user", content: prompt }],
-        tools,
-        toolChoice: "auto",
-        maxOutputTokens: MAX_OUTPUT_TOKENS,
-        maxRetries: 0,
-        abortSignal: signal,
-      });
-      return {
-        text: r.text ?? "",
-        toolCalls: (r.toolCalls ?? []).map((t) => ({
-          name: t.toolName,
-          input: t.input,
-        })),
-      };
-    },
+    tools,
     judge: (out) => {
       const call = out.toolCalls.find((c) => c.name === "add");
       if (!call) return { pass: false, reason: "模型未发起 add 工具调用" };
@@ -406,13 +376,20 @@ export async function testUpstreamModel(
   const startedAt = Date.now();
   try {
     const model = buildModel(endpointType, origin, apiKey, upstreamName);
-    const out = await spec.run(model, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]));
+    const step = await streamDiagnostic(model, spec, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+      maxOutputTokens: MAX_OUTPUT_TOKENS,
+    });
+    const out: CaseOut = {
+      text: step.text,
+      toolCalls: step.toolCalls.map(({ toolName, input }) => ({ name: toolName, input })),
+    };
     const { pass, reason } = spec.judge(out);
     return {
       endpointType,
       kind,
       prompt: spec.prompt,
-      imageLabel: spec.imageLabel,
+      imageLabel: spec.image?.label,
       reply: redactSecret(out.text, apiKey),
       toolCalls: out.toolCalls.map(({ name, input }) => ({
         name: redactSecret(name, apiKey),
@@ -428,7 +405,7 @@ export async function testUpstreamModel(
       endpointType,
       kind,
       prompt: spec.prompt,
-      imageLabel: spec.imageLabel,
+      imageLabel: spec.image?.label,
       reply: "",
       toolCalls: [],
       pass: false,

@@ -29,17 +29,21 @@ function request(path: string, body?: object, accept = "application/json") {
   });
 }
 
-function chatResponse(content: string | null, toolCalls?: object[]) {
-  return Response.json({
-    id: "synthetic-chat",
-    object: "chat.completion",
-    created: 1,
+function chunk(delta: object, finishReason: string | null = null) {
+  return {
+    id: "synthetic-stream",
     model: "test-model",
-    choices: [{
-      index: 0,
-      message: { role: "assistant", content, tool_calls: toolCalls },
-      finish_reason: toolCalls ? "tool_calls" : "stop",
-    }],
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
+  };
+}
+
+function event(data: object) {
+  return `data: ${JSON.stringify(data)}\n\n`;
+}
+
+function chatResponse(...events: object[]) {
+  return new Response(events.map(event).join("") + "data: [DONE]\n\n", {
+    headers: { "Content-Type": "text/event-stream" },
   });
 }
 
@@ -61,29 +65,39 @@ test("模型诊断保留管理鉴权并拒绝不存在的模型", async () => {
   expect(query.mock.calls[0][1]).toBe(modelId);
 });
 
-test("对话、图像和工具测试从模型配置发请求并返回判定", async () => {
+test("对话、图像和工具测试均请求流式输出，拼合回复和工具参数后判定", async () => {
   vi.spyOn(Math, "random").mockReturnValue(0);
   const fetchMock = vi.fn<typeof fetch>()
-    .mockResolvedValueOnce(chatResponse("20"))
-    .mockResolvedValueOnce(chatResponse("红色"))
-    .mockResolvedValueOnce(chatResponse(null, [{
-      id: "weather-call",
-      type: "function",
-      function: { name: "get_weather", arguments: '{"city":"北京"}' },
-    }]));
+    .mockResolvedValueOnce(chatResponse(chunk({ content: "2" }), chunk({ content: "0" }, "stop")))
+    .mockResolvedValueOnce(chatResponse(chunk({ content: "红" }), chunk({ content: "色" }, "stop")))
+    .mockResolvedValueOnce(chatResponse(
+      chunk({ tool_calls: [{
+        index: 0,
+        id: "weather-call",
+        type: "function",
+        function: { name: "get_weather", arguments: '{"city":"北' },
+      }] }),
+      chunk({ tool_calls: [{ index: 0, function: { arguments: '京"}' } }] }),
+      chunk({}, "tool_calls"),
+    ));
   vi.stubGlobal("fetch", fetchMock);
 
   target();
-  expect(await (await request("test", { kind: "chat" })).json()).toMatchObject({ kind: "chat", pass: true });
+  expect(await (await request("test", { kind: "chat" })).json()).toMatchObject({
+    kind: "chat", pass: true, reply: "20",
+  });
   target();
   expect(await (await request("test", { kind: "vision" })).json()).toMatchObject({
-    kind: "vision", pass: true, imageLabel: TEST_IMAGES[0].label,
+    kind: "vision", pass: true, reply: "红色", imageLabel: TEST_IMAGES[0].label,
   });
   target();
   expect(await (await request("test", { kind: "tool" })).json()).toMatchObject({
     kind: "tool", pass: true, toolCalls: [{ name: "get_weather", input: { city: "北京" } }],
   });
   expect(fetchMock).toHaveBeenCalledTimes(3);
+  for (const [, init] of fetchMock.mock.calls) {
+    expect(JSON.parse(String(init?.body))).toMatchObject({ model: "test-model", stream: true });
+  }
   const [url, init] = fetchMock.mock.calls[1];
   expect(String(url)).toBe("https://upstream.example/v1/chat/completions");
   expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${apiKey}`);
@@ -92,10 +106,11 @@ test("对话、图像和工具测试从模型配置发请求并返回判定", as
 });
 
 test.each([
+  ["openai_chat", "/v1/chat/completions"],
   ["openai_responses", "/v1/responses"],
   ["claude_messages", "/v1/messages"],
-  ["gemini_generate", "/v1beta/models/test-model:generateContent"],
-] as const)("%s 使用对应端点并脱敏上游错误", async (endpointType, path) => {
+  ["gemini_generate", "/v1beta/models/test-model:streamGenerateContent"],
+] as const)("%s 使用对应流式端点并脱敏上游错误", async (endpointType, path) => {
   target(endpointType);
   const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
     Response.json({ error: { message: `Invalid key ${apiKey}` } }, { status: 400 }),
@@ -105,24 +120,62 @@ test.each([
   expect(out).toMatchObject({ endpointType, pass: false, httpStatus: 400 });
   expect(out.error).toBeTruthy();
   expect(out.error).not.toContain(apiKey);
-  expect(new URL(String(fetchMock.mock.calls[0][0])).pathname).toBe(path);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchMock.mock.calls[0];
+  const endpoint = new URL(String(url));
+  expect(endpoint.pathname).toBe(path);
+  if (endpointType === "gemini_generate") expect(endpoint.searchParams.get("alt")).toBe("sse");
+  else expect(JSON.parse(String(init?.body)).stream).toBe(true);
 });
 
-test("指纹验证加载参考库并处理三条模拟采样", async () => {
+test("流中途报错时即使已收到正确答案也返回脱敏的失败原因", async () => {
   target();
-  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
-    const body = JSON.parse(String(init?.body));
-    if (body.stream) return Response.json({ error: { message: "不支持 SSE" } }, { status: 400 });
-    return chatResponse(Array.from({ length: 332 }, (_, i) => (i * 61) % 355 + 1).join(", "));
-  });
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(chatResponse(
+    chunk({ content: "20" }),
+    { error: { message: `上游中断 ${apiKey}` } },
+  )));
+  const out = await (await request("test", { kind: "chat" })).json() as TestResult;
+  expect(out).toMatchObject({ pass: false, reason: "请求失败", reply: "" });
+  expect(out.error).toContain("上游中断");
+  expect(out.error).not.toContain(apiKey);
+});
+
+test("指纹验证使用三条流式采样，达到目标后主动停止并评分", async () => {
+  target();
+  const content = Array.from({ length: 332 }, (_, i) => (i * 61) % 355 + 1).join(", ") + ", ";
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => chatResponse(chunk({ content })));
   vi.stubGlobal("fetch", fetchMock);
   const response = await request("fingerprint");
   expect(response.status).toBe(200);
   const result = await response.json() as FingerprintResult;
   expect(result).toMatchObject({ claimedModel: "test-model", usedOutputs: 3, bankModelCount: 60 });
   expect(result.samples).toHaveLength(3);
-  expect(result.samples.every((sample) => sample.firstTextMs === null && sample.estimatedRate)).toBe(true);
-  expect(fetchMock).toHaveBeenCalledTimes(6);
+  for (const sample of result.samples) {
+    expect(sample.firstTextMs).toBeGreaterThanOrEqual(0);
+    expect(sample).toMatchObject({ accepted: true, capped: true, estimatedRate: true });
+    expect(sample.error).toBeUndefined();
+  }
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  for (const [, init] of fetchMock.mock.calls) expect(JSON.parse(String(init?.body)).stream).toBe(true);
+});
+
+test("指纹验证首包失败时每个样本只请求一次并保留脱敏的上游错误", async () => {
+  target();
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
+    Response.json({ error: { message: `网关错误 ${apiKey}` } }, { status: 503 }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const result = await (await request("fingerprint")).json() as FingerprintResult;
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  for (const [, init] of fetchMock.mock.calls) expect(JSON.parse(String(init?.body)).stream).toBe(true);
+  expect(result.usedOutputs).toBe(0);
+  expect(result.samples).toHaveLength(3);
+  for (const sample of result.samples) {
+    expect(sample.error).toContain("503");
+    expect(sample.error).toContain("网关错误");
+  }
+  expect(JSON.stringify(result)).not.toContain(apiKey);
 });
 
 test("指纹响应在结束前报告三个样本的进度，并返回最终用量指标", async () => {
@@ -130,12 +183,6 @@ test("指纹响应在结束前报告三个样本的进度，并返回最终用�
   let finish!: () => void;
   const waitToFinish = new Promise<void>((resolve) => { finish = resolve; });
   const encoder = new TextEncoder();
-  const chunk = (delta: object, finishReason: string | null = null) => ({
-    id: "synthetic-stream",
-    model: "test-model",
-    choices: [{ index: 0, delta, finish_reason: finishReason }],
-  });
-  const event = (data: object) => `data: ${JSON.stringify(data)}\n\n`;
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => new Response(
     new ReadableStream({
       async start(controller) {
