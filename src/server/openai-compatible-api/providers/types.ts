@@ -41,6 +41,21 @@ export interface ProviderCallContext {
   signal: AbortSignal
 }
 
+export interface ModelListContext extends ProviderCallContext {
+  headers: Headers
+  timeoutMs: number
+}
+
+/** 单次 JSON 往返。响应转换函数只捕获本次请求的题目、选项或向量格式。 */
+export interface JsonAdapter {
+  path: string
+  maxRequestBytes?: number
+  prepare(body: Record<string, unknown>): {
+    json: unknown
+    transformResponse: (response: unknown) => unknown
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Chat 适配器
 // ---------------------------------------------------------------------------
@@ -161,7 +176,7 @@ export interface Provider {
    */
   versionPath?: string
   /** 模型列表：静态数组或从上游拉取 */
-  models: ModelInfo[] | ((ctx: ProviderCallContext) => Promise<ModelInfo[]>)
+  models: ModelInfo[] | ((ctx: ModelListContext) => Promise<ModelInfo[]>)
   /**
    * 认证转换配置；缺省为标准 Authorization: Bearer 透传。
    * 'none' 表示上游无需鉴权：网关剥离客户端凭证，也不读取 dev key，
@@ -170,6 +185,8 @@ export interface Provider {
   auth?: ProviderAuth | 'none'
   /** 附加到所有上游请求的头 */
   headers?: Record<string, string>
+  decisions?: JsonAdapter
+  embeddings?: JsonAdapter
   chat?: ChatAdapter
   images?: {
     generations?: ImageAdapter

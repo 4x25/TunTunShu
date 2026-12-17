@@ -1,20 +1,15 @@
 import { jsonResponse, isRecord } from '../http.ts'
-import type { ProviderCallContext } from '../providers/types.ts'
+import type { ModelListContext } from '../providers/types.ts'
 import { callUpstream, parseJsonBody } from '../upstream.ts'
 import { errors } from '../errors.ts'
 import type { ApiRequestContext } from './types.ts'
-import type { ModelListResponse } from '../types.ts'
+import type { ModelInfo, ModelListResponse } from '../types.ts'
 
 export async function handleModels(req: ApiRequestContext): Promise<Response> {
   const { provider, upstream } = req
 
-  let models
-  if (Array.isArray(provider.models)) {
-    models = provider.models
-  } else {
-    const ctx: ProviderCallContext = upstream
-    models = await provider.models(ctx)
-  }
+  const models = Array.isArray(provider.models) ? provider.models
+    : await provider.models({ ...upstream, headers: req.headers, timeoutMs: req.timeoutMs })
 
   if (!Array.isArray(models)) {
     throw errors.upstreamError('Provider model list function returned a non-array value.')
@@ -34,28 +29,27 @@ export async function handleModels(req: ApiRequestContext): Promise<Response> {
   return jsonResponse(body)
 }
 
-/** 动态模型列表示例：供 models 为函数的供应商复用（拉取上游 /models 并归一化） */
+/** 动态列表沿用本网关请求的鉴权和超时，先按上游元数据筛选再归一化。 */
 export async function fetchUpstreamModels(
-  upstream: ProviderCallContext,
-  path = '/models',
-  timeoutMs = 60_000,
-): Promise<ModelListResponse['data']> {
+  upstream: ModelListContext,
+  include: (model: Record<string, unknown>) => boolean,
+): Promise<ModelInfo[]> {
   const res = await callUpstream({
     ctx: upstream,
-    timeoutMs,
+    timeoutMs: upstream.timeoutMs,
     errorContext: 'models',
-    request: { path, method: 'GET', headers: { accept: 'application/json' } },
+    request: { path: '/models', method: 'GET', headers: upstream.headers },
   })
   const parsed = await parseJsonBody(res)
   if (!isRecord(parsed) || !Array.isArray(parsed.data)) {
     throw errors.upstreamError('Upstream /models returned a malformed response.')
   }
-  return parsed.data
-    .filter((m): m is Record<string, unknown> => isRecord(m) && typeof m.id === 'string')
-    .map((m) => ({
-      id: m.id as string,
-      object: 'model' as const,
-      created: typeof m.created === 'number' ? m.created : 0,
-      owned_by: typeof m.owned_by === 'string' ? m.owned_by : 'provider',
-    }))
+  return parsed.data.flatMap((m) => {
+    if (!isRecord(m) || typeof m.id !== 'string' || !m.id.trim() || !include(m)) return []
+    return [{
+      id: m.id,
+      created: typeof m.created === 'number' ? m.created : undefined,
+      ownedBy: typeof m.owned_by === 'string' ? m.owned_by : undefined,
+    }]
+  })
 }

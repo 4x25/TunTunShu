@@ -44,7 +44,7 @@ npm start
 
 ## OpenAI 兼容网关
 
-`src/server/openai-compatible-api/` 引入自 [4x25/openai-compatible-api](https://github.com/4x25/openai-compatible-api/tree/3303307bfcf53eade48654bc55f606411e9fdb60) 的 Hono 网关，随本应用一起运行。供应商路径为 `inception`、`ifm`、`agnes`，完全透传路径为 `_`。
+`src/server/openai-compatible-api/` 引入自 [4x25/openai-compatible-api](https://github.com/4x25/openai-compatible-api/tree/3303307bfcf53eade48654bc55f606411e9fdb60) 的 Hono 网关，随本应用一起运行。供应商路径为 `inception`、`ifm`、`agnes`、`emrank`，完全透传路径为 `_`。
 
 使用方的 baseURL 支持两种形式：
 
@@ -53,13 +53,46 @@ https://tts.example.com/<provider>/v1
 https://tts.example.com/<provider>/https://upstream.example/v1
 ```
 
-客户端在 baseURL 后追加 `/models`、`/chat/completions`、`/images/generations`、`/images/edits` 或 `/videos`（含任务查询和内容下载），由供应商适配器处理。`/_/https://upstream.example/任意路径` 支持原始请求和响应透传。网关提供 CORS、流式转换和 OpenAI 格式错误。
+客户端在 baseURL 后追加 `/models`、`/decisions`、`/embeddings`、`/chat/completions`、`/images/generations`、`/images/edits` 或 `/videos`（含任务查询和内容下载），由供应商适配器处理。`/_/https://upstream.example/任意路径` 支持原始请求和响应透传。网关提供 CORS、流式转换和 OpenAI 格式错误。
 
 透传响应附加 `Content-Security-Policy: sandbox`，在浏览器中隔离上游文档与管理页面的凭据。
 
 `/_` 是不要求管理密钥的通用 HTTP(S) 透传代理，会将请求头转发至调用方指定的上游，也可访问内网地址。公网部署时应在反向代理或平台入口处为其配置访问控制。
 
 网关请求携带**上游凭据**：优先读取 `Authorization`，其次读取 `x-api-key`。管理接口 `/api/*` 使用 `AUTH_KEY`。供应商默认地址可通过 `${PROVIDER}_BASE_URL` 覆盖，例如 `IFM_BASE_URL`；`UPSTREAM_TIMEOUT_MS` 默认 `300000` 毫秒。更多供应商参数见[源项目文档](https://github.com/4x25/openai-compatible-api#供应商)。
+
+### EMRank 决策与嵌入
+
+将 OpenAI SDK 的 `baseURL` 设为 `https://tts.example.com/emrank/v1`，`apiKey` 填 EMRank 密钥。上游默认地址为 `https://emrank.tech/v1`，可通过 `EMRANK_BASE_URL` 覆盖。
+
+| 网关接口 | 用法 |
+| --- | --- |
+| `GET /emrank/v1/models` | 实时拉取当前凭据可见的决策和嵌入模型，使用返回的完整 `id`。 |
+| `POST /emrank/v1/decisions` | 接收 [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) 请求，转换为上游 `/systemone`。支持在一次请求中混合判断、选择和评分，按提问顺序返回 `answers`。 |
+| `POST /emrank/v1/embeddings` | 支持文本、Token ID 序列及两者各自的批量形式。`encoding_format` 可选 `float` 或 `base64`，`dimensions` 由上游模型校验。 |
+
+```ts
+import OpenAI from 'openai'
+
+const client = new OpenAI({
+  baseURL: 'https://tts.example.com/emrank/v1',
+  apiKey: process.env.EMRANK_API_KEY,
+})
+const models = await client.models.list()
+console.log(models.data.map((model) => model.id))
+
+const decision = await client.decisions.create({
+  model: 'cloudflare/clef-flash',
+  input: '订单重复扣款，请退还多收的金额。',
+  questions: [{ type: 'predicate', name: 'refund', instructions: '用户是否在申请退款？' }],
+})
+const vectors = await client.embeddings.create({
+  model: 'Pro/BAAI/bge-m3',
+  input: ['重复扣款', '申请退款'],
+})
+```
+
+Clef 每次可提交 1–64 道题，选择题有 2–255 个选项，评分题有 2–10 个有序等级。`input` 可传文本或消息与工具调用记录，`input_json` 保留结构化数据。图片使用 PNG、JPEG 或 WebP 的 Base64 Data URL，每次最多 4 张。网关按出现顺序将图片放入 System One 的共享 `images`，在原位置以编号引用。决策和嵌入接口均一次返回完整 JSON。
 
 ## 旧库导入与切换
 

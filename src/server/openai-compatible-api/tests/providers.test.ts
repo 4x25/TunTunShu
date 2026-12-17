@@ -6,6 +6,7 @@ describe('内置供应商注册', () => {
     expect(listProviders().map((provider) => provider.id).sort()).toEqual([
       '_',
       'agnes',
+      'emrank',
       'ifm',
       'inception',
     ])

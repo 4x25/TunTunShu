@@ -7,6 +7,7 @@ import { endpointMethods, isPassthroughRequest, matchApiRoute, resolveBaseUrl } 
 import { envPrefix, getProvider } from './providers/registry.ts'
 import { buildUpstreamHeaders, DEFAULT_TIMEOUT_MS, providerEnv } from './upstream.ts'
 import { handleModels } from './handlers/models.ts'
+import { handleJsonEndpoint } from './handlers/json.ts'
 import { handleChat } from './handlers/chat.ts'
 import { handleImages } from './handlers/images.ts'
 import { handleVideoContent, handleVideoCreate, handleVideoTask } from './handlers/video.ts'
@@ -52,7 +53,7 @@ async function dispatch(
   fetchImpl: typeof fetch,
   envOverride?: Record<string, string | undefined>,
 ): Promise<Response> {
-  const match = matchApiRoute(c.req.url)
+  const match = matchApiRoute(c.req.url, c.req.method)
   if (!match) throw errors.unknownEndpoint(c.req.path)
 
   const provider = getProvider(match.providerId)
@@ -114,6 +115,9 @@ async function dispatch(
   switch (match.kind) {
     case 'models':
       return handleModels(req)
+    case 'decisions':
+    case 'embeddings':
+      return handleJsonEndpoint(req, match.kind)
     case 'chat.completions':
       return handleChat(req)
     case 'images.generations':
@@ -133,7 +137,7 @@ async function dispatch(
 export function gateway(options: GatewayOptions = {}): MiddlewareHandler {
   const api = createGatewayApp(options)
   return async (c, next) => {
-    if (!matchApiRoute(c.req.url)) return next()
+    if (!matchApiRoute(c.req.url, c.req.method)) return next()
     return api.fetch(c.req.raw, c.env)
   }
 }

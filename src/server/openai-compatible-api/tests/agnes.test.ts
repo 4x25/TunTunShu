@@ -106,6 +106,13 @@ describe('Agnes 注册、路由与认证', () => {
     } else expect(calls[0].url).toBe('https://custom.example/videos/videos')
   })
 
+  it.each(['decisions', 'embeddings'])('自定义上游下 GET /videos/%s 仍按视频 ID 查询', async (id) => {
+    const { app, calls } = makeApp(() => json({ status: 'queued' }))
+    const res = await app.request(`/agnes/https://custom.example/v1/videos/${id}`)
+    expect(res.status).toBe(200)
+    expect(new URL(calls[0].url).searchParams.get('video_id')).toBe(id)
+  })
+
   it.each([
     ['', 'models'], ['', 'videos'], ['/v1', 'models'], ['/v1', 'videos'],
   ])('默认前缀 %s 下同名的 video ID %s 仍按查询解析', async (prefix, id) => {

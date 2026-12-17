@@ -17,6 +17,8 @@ import { PASSTHROUGH_PROVIDER_ID } from './providers/ids.ts'
 
 export type EndpointKind =
   | 'models'
+  | 'decisions'
+  | 'embeddings'
   | 'chat.completions'
   | 'images.generations'
   | 'images.edits'
@@ -76,6 +78,16 @@ const ENDPOINTS: EndpointPattern[] = [
     regex: /\/models$/,
   },
   {
+    kind: 'decisions',
+    methods: ['POST'],
+    regex: /\/decisions$/,
+  },
+  {
+    kind: 'embeddings',
+    methods: ['POST'],
+    regex: /\/embeddings$/,
+  },
+  {
     kind: 'videos.retrieve',
     methods: ['GET'],
     regex: /\/videos\/([^/]+)$/,
@@ -84,7 +96,7 @@ const ENDPOINTS: EndpointPattern[] = [
 ]
 
 /** 判断 URL 是否是本网关的 API 路径（用于中间件中与 HonoX 页面路由分流） */
-export function matchApiRoute(url: string): GatewayRouteMatch | null {
+export function matchApiRoute(url: string, method?: string): GatewayRouteMatch | null {
   let path: string
   let search = ''
   try {
@@ -99,15 +111,15 @@ export function matchApiRoute(url: string): GatewayRouteMatch | null {
   if (passthrough) return passthrough
   // 原样嵌入的上游 URL 可能把端点放在其查询串后；不能被上游路径自身的 /videos 抢先匹配。
   if (search && /^\/[^/]+\/https?:\/\//i.test(path)) {
-    const byQuery = tryMatch(path + search)
+    const byQuery = tryMatch(path + search, method)
     if (byQuery?.prefix.includes('?') && parseUpstreamUrl(decodeSafe(byQuery.prefix.slice(1)))) return byQuery
   }
   // 常规请求的客户端查询串不参与后缀解析；编码的自定义 URL 同样保持此行为。
-  const byPath = tryMatch(path)
+  const byPath = tryMatch(path, method)
   if (byPath) return byPath
   // 兜底兼容自定义 baseUrl 自身带查询参数的形式。
   // （如 /<provider>/https://x/api?api-version=1/chat/completions）
-  if (search) return tryMatch(path + search)
+  if (search) return tryMatch(path + search, method)
   return null
 }
 
@@ -138,7 +150,7 @@ function matchPassthrough(path: string): GatewayRouteMatch | null {
   }
 }
 
-function tryMatch(trimmed: string): GatewayRouteMatch | null {
+function tryMatch(trimmed: string, method?: string): GatewayRouteMatch | null {
   const path = trimmed.length > 1 && trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed
   const segments = path.split('/')
   if (segments.length < 3) return null
@@ -162,11 +174,13 @@ function tryMatch(trimmed: string): GatewayRouteMatch | null {
     }
     if (endpoint.videoGroup) result.videoId = decodeSafe(match[1])
     fallback ??= result
-    // 固定后缀在合法自定义 URL 下优先；默认前缀优先于未验证的单段版本标记。
-    // 防止 /videos/models 和 /v1/videos/models 被误当作模型列表。
+    // 默认前缀优先于未验证的单段版本标记，避免将 /videos/models 误当作模型列表。
     const score = prefix === '' || prefix === '/v1' || parseUpstreamUrl(decodeSafe(prefix.slice(1))) ? 3
       : /^\/[^/]+$/.test(prefix) ? 2 : 0
-    if (score > bestScore) {
+    // 自定义 URL 下 /videos/decisions 等既可表示 GET 视频任务，也可表示 POST 固定端点。
+    const betterMethod = score === bestScore && best && method && endpoint.methods.includes(method)
+      && !endpointMethods(best.kind).includes(method)
+    if (score > bestScore || betterMethod) {
       best = result
       bestScore = score
     }

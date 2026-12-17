@@ -3,6 +3,7 @@ import type { ModelInfo } from '../types.ts'
 import { inception } from './inception.ts'
 import { ifm } from './ifm.ts'
 import { agnes } from './agnes.ts'
+import { emrank } from './emrank.ts'
 import { passthrough } from './passthrough.ts'
 
 /** 已注册供应商（按 id 小写索引） */
@@ -17,6 +18,7 @@ register(passthrough)
 register(inception)
 register(ifm)
 register(agnes)
+register(emrank)
 
 /** 注册供应商（插件入口）：新增供应商 = 新建 provider 文件 + 调用本函数 */
 export function registerProvider(provider: Provider): void {
