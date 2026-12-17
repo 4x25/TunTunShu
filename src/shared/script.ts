@@ -1,5 +1,6 @@
-export const scriptVersion = "3.3.0";
+export const scriptVersion = "3.4.1";
 export const scriptPath = "/tuntunshu.user.js";
+export const upstreamLoginFragment = "#__tts_upstream_login__?";
 
 export function scriptUrl(origin: string, key: string) {
   const url = new URL(scriptPath, origin);

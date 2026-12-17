@@ -90,12 +90,16 @@ export function currentSub2ApiRefreshToken(userId: string) {
   return auth.refreshToken;
 }
 
+export async function verifySub2ApiUser(auth: Pick<Sub2ApiAuth, "accessToken" | "userId">) {
+  const data = record(await request(auth, "/api/v1/auth/me"));
+  if (!data || (typeof data.id !== "number" && typeof data.id !== "string") || String(data.id) !== auth.userId)
+    throw new Error("Sub2API 登录账号信息不匹配");
+  return data;
+}
+
 export async function currentSub2ApiAuth(): Promise<Sub2ApiAuth> {
   const auth = readSub2ApiAuth();
-
-  const data = record(await request(auth, "/api/v1/auth/me"));
-  if (!data || String(data.id) !== auth.userId)
-    throw new Error("Sub2API 当前登录账号信息不匹配，请刷新页面后重试");
+  await verifySub2ApiUser(auth);
   return auth;
 }
 

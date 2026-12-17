@@ -49,8 +49,8 @@ import {
 import { Icon } from "@iconify/react";
 import { useDebounceFn, useLatest } from "ahooks";
 import { useLocation, useNavigationType, useOutletContext, useSearchParams } from "react-router";
-import { scriptUrl, scriptVersion } from "../../../shared/script";
-import { enrollmentSite, siteLabels } from "../../../shared/upstream";
+import { scriptUrl, scriptVersion, upstreamLoginFragment } from "../../../shared/script";
+import { enrollmentSite, siteLabels, type SiteType } from "../../../shared/upstream";
 import { api, tokenKey } from "../../lib/api";
 import { ResourceDialog, type Edit } from "./ResourceDialog";
 import { createKeyGroupCache } from "./keyGroups";
@@ -331,28 +331,15 @@ function installScript() {
 }
 
 async function openUpstream(row: Row) {
-  if (row.site_type === "sub2api") {
-    const site = URL.parse(row.site_origin ?? "");
-    if (!site || !["http:", "https:"].includes(site.protocol) || site.href !== `${site.origin}/`)
-      throw new Error("站点 Origin 无效");
-    const tab = window.open("about:blank", "_blank");
-    if (!tab) throw new Error("浏览器拦截了新标签页");
-    tab.opener = null;
-    try {
-      const { ticket } = await api<{ ticket: string }>(`/accounts/${row.id}/login-ticket`, { method: "POST" });
-      tab.location.replace(`${site.origin}/dashboard#__tts_sub2api_login__?${new URLSearchParams({ ticket })}`);
-    } catch (error) {
-      tab.close();
-      throw error;
-    }
-    return;
-  }
   const tab = window.open("about:blank", "_blank");
   if (!tab) throw new Error("浏览器拦截了新标签页");
   tab.opener = null;
   try {
+    tab.document.title = "囤囤鼠 · 免登";
+    tab.document.body.textContent = "正在读取账号凭据…";
     const auth = await api<{
       origin: string;
+      site_type: SiteType;
       user_id: string;
       access_token: string;
     }>(`/accounts/${row.id}/credentials`);
@@ -362,11 +349,20 @@ async function openUpstream(row: Row) {
       origin.href !== `${origin.origin}/`
     )
       throw new Error("站点 Origin 无效");
+    if (auth.site_type !== row.site_type || origin.origin !== row.site_origin || auth.user_id !== row.user_id)
+      throw new Error("账号信息已变更，请刷新列表后重试");
+    if (!auth.access_token) throw new Error("缺少访问令牌，请先检测账号");
     const query = new URLSearchParams({
       userId: auth.user_id,
       accessToken: auth.access_token,
     });
-    tab.location.replace(`${origin.origin}/#__tts_upstream_login__?${query}`);
+    if (auth.site_type === "sub2api") {
+      origin.pathname = "/dashboard";
+      query.set("siteType", auth.site_type);
+      query.set("origin", origin.origin);
+    }
+    origin.hash = upstreamLoginFragment + query;
+    tab.location.replace(origin.href);
   } catch (error) {
     tab.close();
     throw error;

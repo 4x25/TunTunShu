@@ -1,3 +1,5 @@
+import { scriptVersion, upstreamLoginFragment } from "../shared/script.ts";
+import { completeSub2ApiLogin } from "./sub2api-login.ts";
 import { errorMessage, responseMessage } from "./utils.ts";
 
 interface LoginUser {
@@ -36,8 +38,6 @@ interface XhrState {
 }
 type Listener = EventListenerOrEventListenerObject;
 
-import { scriptVersion } from "../shared/script.ts";
-
 export function installUpstreamLogin(ui: LoginUI | null) {
   // 页面 realm:Violentmonkey 的 @inject-into page 下 unsafeWindow === window;
   // Tampermonkey 等沙箱环境下 unsafeWindow 才指向真正的页面 window。
@@ -49,7 +49,6 @@ export function installUpstreamLogin(ui: LoginUI | null) {
   const MARKER = "__TTS_UPSTREAM_LOGIN_SCRIPT__";
   const PATCHED = "__TTS_UPSTREAM_LOGIN_PATCHED__";
   var SESSION_KEY = "tts-upstream-login";
-  var FRAGMENT_PREFIX = "#__tts_upstream_login__?";
   var NEVER_EXPIRES = 253402300799;
   var AUTHORIZATION = "authorization";
   var NEW_API_USER = "new-api-user";
@@ -57,10 +56,26 @@ export function installUpstreamLogin(ui: LoginUI | null) {
 
   PAGE[MARKER] = SCRIPT_VERSION;
 
+  function stopPage() {
+    PAGE.stop();
+    // document-start 时可能还没有可挂载进度胶囊的节点。
+    if (!document.documentElement) document.appendChild(document.createElement("html"));
+  }
+
+  const fragment = location.hash;
+  const isLogin = fragment.startsWith(upstreamLoginFragment);
+  if (isLogin) {
+    history.replaceState(null, "", location.pathname + location.search);
+    stopPage();
+  }
+
   var nativeFetch = PAGE.fetch && PAGE.fetch.bind(PAGE);
   var NativeXHR = PAGE.XMLHttpRequest;
   var NativeStorage = PAGE.Storage;
-  if (!nativeFetch || !NativeXHR || !NativeStorage) return;
+  if (!nativeFetch || !NativeXHR || !NativeStorage) {
+    if (isLogin) renderFailure("当前浏览器环境无法完成免登");
+    return isLogin;
+  }
 
   var storageProto = NativeStorage.prototype;
   var nativeStorageGet = storageProto.getItem;
@@ -78,6 +93,7 @@ export function installUpstreamLogin(ui: LoginUI | null) {
 
   function sessionSet(
     value:
+      | { siteType: "sub2api"; origin: string }
       | LoginSession
       | (Omit<LoginSession, "phase" | "user"> & {
           phase: "pending";
@@ -116,7 +132,7 @@ export function installUpstreamLogin(ui: LoginUI | null) {
 
   function validToken(value: unknown): value is string {
     return (
-      typeof value === "string" && value.length > 0 && !/[\r\n]/.test(value)
+      typeof value === "string" && value.trim().length > 0 && !/[\r\n]/.test(value)
     );
   }
 
@@ -162,34 +178,16 @@ export function installUpstreamLogin(ui: LoginUI | null) {
     return String(Date.now()) + "-" + Math.random().toString(36).slice(2);
   }
 
-  function cleanFragment() {
-    history.replaceState(null, "", location.pathname + location.search);
-  }
-
   function renderFailure(message: string) {
-    var text = "囤囤鼠免登失败：" + String(message || "未知错误");
-    try {
-      document.open();
-      document.write(
-        "<!doctype html><meta charset=utf-8><title>免登失败</title>" +
-          '<main style="font:14px/1.7 system-ui;padding:40px;max-width:720px;margin:auto">' +
-          '<h1 style="font-size:20px">免登失败</h1><p>' +
-          text.replace(/[&<>]/g, function (char) {
-            return char === "&" ? "&amp;" : char === "<" ? "&lt;" : "&gt;";
-          }) +
-          "</p><p>请返回囤囤鼠重新点击登录。</p></main>",
-      );
-      document.close();
-    } catch {
-      var show = function () {
-        if (!document.body) return;
-        var node = document.createElement("div");
-        node.textContent = text;
-        document.body.appendChild(node);
-      };
-      if (document.body) show();
-      else document.addEventListener("DOMContentLoaded", show, { once: true });
-    }
+    const body = document.createElement("body");
+    document.documentElement.replaceChildren(document.createElement("head"), body);
+    document.title = "免登失败";
+    body.style.cssText = "font:14px/1.7 system-ui;padding:40px;max-width:720px;margin:auto";
+    const heading = document.createElement("h1");
+    heading.textContent = "囤囤鼠免登失败";
+    const detail = document.createElement("p");
+    detail.textContent = message;
+    body.append(heading, detail, "请返回囤囤鼠重新点击登录。");
   }
 
   function logoutResponseOk(
@@ -260,26 +258,7 @@ export function installUpstreamLogin(ui: LoginUI | null) {
     return body.data;
   }
 
-  function bootstrapFromFragment() {
-    if (
-      typeof location.hash !== "string" ||
-      location.hash.indexOf(FRAGMENT_PREFIX) !== 0
-    )
-      return false;
-
-    var params = new PAGE.URLSearchParams(
-      location.hash.slice(FRAGMENT_PREFIX.length),
-    );
-    var accessToken = params.get("accessToken") || "";
-    var userId = params.get("userId") || "";
-    if (!validToken(accessToken) || !validUserId(userId)) {
-      cleanFragment();
-      sessionRemove();
-      PAGE.stop();
-      renderFailure("登录参数无效");
-      return true;
-    }
-
+  async function completeNewApiLogin(accessToken: string, userId: string) {
     const pending = {
       version: 1,
       phase: "pending",
@@ -293,49 +272,63 @@ export function installUpstreamLogin(ui: LoginUI | null) {
     try {
       sessionSet(pending);
     } catch {
-      cleanFragment();
-      PAGE.stop();
-      renderFailure("浏览器拒绝使用 sessionStorage");
-      return true;
+      throw new Error("浏览器拒绝使用 sessionStorage");
     }
 
-    cleanFragment();
-    PAGE.stop();
-
-    (async function () {
-      try {
-        // 分步展示免登前的准备动作(和快捷录入共用同一个小胶囊进度条)。
-        if (ui) ui.progress("退出登录态…", 20);
-        await clearServerLogin();
-        nativeStorageRemove.call(localStorage, "user");
-        nativeStorageRemove.call(localStorage, "uid");
-        if (ui) ui.progress("验证令牌…", 60);
-        var user = await requestSelf(accessToken, userId);
-        sessionSet({
-          version: 1,
-          phase: "active",
-          origin: location.origin,
-          accessToken: accessToken,
-          userId: userId,
-          user: user,
-          tabNonce: makeNonce(),
-          createdAt: pending.createdAt,
-        });
-        if (ui) ui.progress("免登完成", 100);
-        // 免登完成后直接进入个人中心。
-        location.replace(location.origin + "/profile");
-      } catch (error) {
-        sessionRemove();
-        const message = errorMessage(error, "未知错误");
-        ui?.fail(message);
-        renderFailure(message);
-      }
-    })();
-    return true;
+    ui?.progress("退出登录态…", 20);
+    await clearServerLogin();
+    nativeStorageRemove.call(localStorage, "user");
+    nativeStorageRemove.call(localStorage, "uid");
+    ui?.progress("验证令牌…", 60);
+    const user = await requestSelf(accessToken, userId);
+    sessionSet({ ...pending, phase: "active", user, tabNonce: makeNonce() });
   }
 
-  if (bootstrapFromFragment()) return;
+  async function loginFromFragment(params: URLSearchParams) {
+    const accessToken = params.get("accessToken");
+    const userId = params.get("userId");
+    const siteType = params.get("siteType") ?? "new_api";
+    if (!validToken(accessToken) || !validUserId(userId)) throw new Error("登录参数无效");
+    if (siteType === "sub2api") {
+      if (params.get("origin") !== location.origin) throw new Error("登录凭据与当前站点不匹配");
+      ui?.progress("验证令牌…", 60);
+      await completeSub2ApiLogin(accessToken, userId);
+      sessionSet({ siteType, origin: location.origin });
+    } else if (siteType === "new_api") {
+      await completeNewApiLogin(accessToken, userId);
+    } else {
+      throw new Error("站点类型无效");
+    }
+    ui?.progress("免登完成", 100);
+    location.replace(location.origin + (siteType === "sub2api" ? "/dashboard" : "/profile"));
+  }
+
   const stored = readStoredSession();
+  const sub2ApiTab = stored?.siteType === "sub2api" && stored.origin === location.origin;
+  if (isLogin) {
+    const params = new PAGE.URLSearchParams(fragment.slice(upstreamLoginFragment.length));
+    void loginFromFragment(params).catch(error => {
+      if (!sub2ApiTab) sessionRemove();
+      const message = errorMessage(error, "未知错误");
+      ui?.fail(message);
+      renderFailure(message);
+    });
+    return true;
+  }
+  if (sub2ApiTab) {
+    // 在上游启动前隔离整个标签页。退出或 401 清掉令牌后，刷新仍保持隔离。
+    try {
+      Object.defineProperty(PAGE, "localStorage", {
+        configurable: true,
+        enumerable: true,
+        value: PAGE.sessionStorage,
+      });
+    } catch {
+      stopPage();
+      renderFailure("当前浏览器无法隔离此标签页的登录状态");
+    }
+    return true;
+  }
   if (PAGE.opener) {
     sessionRemove();
     return;

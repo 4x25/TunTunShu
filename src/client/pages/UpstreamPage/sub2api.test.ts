@@ -40,8 +40,8 @@ async function mount(path: string, updated = false) {
       enrolled = true;
       return { id: account.id, updated };
     }
-    if (url === `/accounts/${account.id}/login-ticket` && options?.method === "POST")
-      return { ticket: "a".repeat(43) };
+    if (url === `/accounts/${account.id}/credentials`)
+      return { origin, site_type: site.site_type, user_id: account.user_id, access_token: "synthetic+access/=x" };
     const items = enrolled && url.startsWith("/accounts?") ? [account] : [];
     return { items, totalCount: items.length, pageIndex: 1 };
   });
@@ -87,8 +87,8 @@ it("detects the type and name together, then saves the selection", async () => {
 
 it.each([false, true])("saves a Sub2API account without task polling (updated=%s)", async updated => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: true })));
-  const tab = { opener: null, location: { replace: vi.fn() }, close: vi.fn() } as unknown as Window;
-  const open = vi.spyOn(window, "open").mockReturnValue(tab);
+  const tab = { opener: window, document: document.implementation.createHTMLDocument(), location: { replace: vi.fn() }, close: vi.fn() };
+  const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
   const page = await mount(`/upstream?site=${site.id}&enroll=sub2api`, updated);
   try {
     expect(page.router.state.location.pathname).toBe("/login");
@@ -104,14 +104,19 @@ it.each([false, true])("saves a Sub2API account without task polling (updated=%s
     expect(row.textContent).toContain("余 $8.13 · 已用 $1.23");
     expect(row.querySelector<HTMLButtonElement>('button[aria-label="签到：未开放"]')?.disabled).toBe(true);
     await act(async () => row.querySelector<HTMLButtonElement>('button[aria-label="登录"]')!.click());
-    expect(open).toHaveBeenCalledWith("about:blank", "_blank");
+    expect(open).toHaveBeenCalledExactlyOnceWith("about:blank", "_blank");
     expect(tab.opener).toBeNull();
-    expect(tab.location.replace).toHaveBeenCalledWith(`${origin}/dashboard#__tts_sub2api_login__?ticket=${"a".repeat(43)}`);
-    expect(vi.mocked(api)).toHaveBeenCalledWith(`/accounts/${account.id}/login-ticket`, { method: "POST" });
-    expect(vi.mocked(api).mock.calls.filter(([url]) => url.startsWith("/accounts") && !url.includes("?") && !url.endsWith("/login-ticket")))
+    expect(tab.location.replace).toHaveBeenCalledTimes(1);
+    const target = new URL(tab.location.replace.mock.calls[0][0]);
+    expect(target.origin + target.pathname + target.search).toBe(`${origin}/dashboard`);
+    expect(target.hash).toMatch(/^#__tts_upstream_login__\?/);
+    expect(Object.fromEntries(new URLSearchParams(target.hash.split("?")[1]))).toEqual({
+      userId: "7", accessToken: "synthetic+access/=x", siteType: "sub2api", origin,
+    });
+    expect(vi.mocked(api).mock.calls.filter(([url]) => url.startsWith("/accounts") && !url.includes("?")))
       .toEqual([["/accounts", { method: "POST", body: JSON.stringify({
         name: null, siteId: site.id, siteOrigin: origin, refreshToken: "synthetic-refresh",
-      }) }]]);
+      }) }], [`/accounts/${account.id}/credentials`]]);
     expect(vi.mocked(api).mock.calls.some(([url]) => url.startsWith("/tasks/"))).toBe(false);
   } finally {
     await page.close();

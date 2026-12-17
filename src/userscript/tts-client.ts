@@ -114,6 +114,7 @@ export async function recordedToken(
   );
   if (
     typeof result.access_token !== "string" ||
+    result.site_type !== "new_api" ||
     result.origin !== location.origin ||
     String(result.user_id) !== account.userId
   ) {

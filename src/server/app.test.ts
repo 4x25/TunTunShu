@@ -54,6 +54,28 @@ test("管理模型接口优先于网关端点匹配，整个 /api 命名空间�
   expect(upstreamFetch).not.toHaveBeenCalled();
 });
 
+test("免登只向已鉴权的请求返回所选账号的访问令牌，过期时提示检测账号", async () => {
+  const server = app();
+  const path = "/api/accounts/23/credentials";
+  const headers = { Authorization: "Bearer test-admin" };
+  expect((await server.request(path)).status).toBe(401);
+  expect(query).not.toHaveBeenCalled();
+
+  const account = { origin: "https://sub.example", site_type: "sub2api", user_id: "7", access_token: "synthetic-access" };
+  query.mockResolvedValueOnce([{ ...account, refresh_token: "private-refresh", access_token_expires_at: new Date(Date.now() + 60_000) }]);
+  const response = await server.request(path, { headers });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(await response.json()).toEqual(account);
+  expect(query).toHaveBeenCalledTimes(1);
+
+  query.mockResolvedValueOnce([{ ...account, access_token_expires_at: new Date(0) }]);
+  const expired = await server.request(path, { headers });
+  expect(expired.status).toBe(409);
+  expect(await expired.json()).toEqual({ error: expect.stringContaining("检测账号") });
+  expect(upstreamFetch).not.toHaveBeenCalled();
+});
+
 test("首页、跳转和油猴脚本由主应用处理", async () => {
   const server = app();
   const home = await server.request("/");
