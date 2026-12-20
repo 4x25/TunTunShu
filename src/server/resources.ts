@@ -274,8 +274,11 @@ async function modelSync(keyId: string) {
     >`select key,upstream_status from tts.api_keys where id=${keyId} for update`;
     if (current?.key !== key.key || current.upstream_status !== 1)
       throw new Error("Key 已变更，请重试");
-    for (const name of modelNames)
-      await tx`insert into tts.upstream_models(api_key_id,name,status,endpoint_type) values (${keyId},${name},'healthy',${defaultEndpointType(name)}) on conflict(api_key_id,name) do update set status='healthy'`;
+    await tx`insert into tts.upstream_models as existing (api_key_id,name,status,endpoint_type)
+      select ${keyId},name,'healthy',endpoint_type
+      from unnest(${modelNames}::text[],${modelNames.map(defaultEndpointType)}::text[]) as incoming(name,endpoint_type)
+      on conflict(api_key_id,name) do update set status=excluded.status
+      where existing.status <> excluded.status`;
     if (key.site_type === "sub2api")
       await tx`update tts.upstream_models set status='unavailable' where api_key_id=${keyId} and not(name=any(${modelNames}::text[]))`;
     else

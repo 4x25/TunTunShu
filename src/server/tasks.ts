@@ -1,11 +1,21 @@
 import { randomUUID } from "node:crypto";
+import { createLimiter, limits } from "./concurrency.ts";
+
+const withGlobalSlot = createLimiter(limits.TASK_CONCURRENCY);
+const batchSlots = {
+  "site-check": createLimiter(limits.SITE_CHECK_CONCURRENCY),
+  "account-sync": createLimiter(limits.ACCOUNT_SYNC_CONCURRENCY),
+  "account-checkin": createLimiter(limits.ACCOUNT_CHECKIN_CONCURRENCY),
+  "key-model-sync": createLimiter(limits.KEY_MODEL_SYNC_CONCURRENCY),
+};
 
 export type TaskStatus = "success" | "failed" | "skipped";
+type TaskKind = keyof typeof batchSlots;
 type Item = { id: string; siteId: string };
 type Result = { id: string; status: TaskStatus };
 type Task = {
   id: string;
-  kind: string;
+  kind: TaskKind;
   total: number;
   success: number;
   failed: number;
@@ -15,47 +25,31 @@ type Task = {
 };
 
 const tasks = new Map<string, Task>();
-const activeKinds = new Map<string, string>();
+const activeKinds = new Map<TaskKind, string>();
 const siteQueues = new Map<string, Promise<void>>();
-const waiters: (() => void)[] = [];
-let active = 0;
-
-async function withSlot(work: () => Promise<void>) {
-  if (active < 4) active++;
-  else await new Promise<void>((resolve) => waiters.push(resolve));
-  try {
-    await work();
-  } finally {
-    const next = waiters.shift();
-    if (next) next();
-    else active--;
-  }
-}
 
 export function withSite<T>(
   siteId: string,
   work: () => Promise<T>,
+  kind?: TaskKind,
 ): Promise<T> {
-  let result: T;
+  // Wait for the site and batch kind first so neither queue holds a global slot.
+  const run = () => withGlobalSlot(work);
   const queued = (siteQueues.get(siteId) ?? Promise.resolve()).then(() =>
-    withSlot(async () => {
-      result = await work();
-    }),
+    kind ? batchSlots[kind](run) : run(),
   );
   const tail = queued.then(
     () => undefined,
     () => undefined,
   );
   siteQueues.set(siteId, tail);
-  return queued
-    .then(() => result)
-    .finally(() => {
-      if (siteQueues.get(siteId) === tail) siteQueues.delete(siteId);
-    });
+  return queued.finally(() => {
+    if (siteQueues.get(siteId) === tail) siteQueues.delete(siteId);
+  });
 }
 
 export function startTask(
-  kind: string,
+  kind: TaskKind,
   items: Item[],
   run: (item: Item) => Promise<TaskStatus>,
 ) {
@@ -77,10 +71,15 @@ export function startTask(
   void Promise.all(
     items.map((item) =>
       withSite(item.siteId, async () => {
-        const status = await run(item).catch(() => "failed" as const);
+        let status: TaskStatus;
+        try {
+          status = await run(item);
+        } catch {
+          status = "failed";
+        }
         task[status]++;
         task.results.push({ id: item.id, status });
-      }),
+      }, kind),
     ),
   ).finally(() => {
     task.done = true;

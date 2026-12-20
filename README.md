@@ -33,12 +33,16 @@ npm start
 
 外部调度平台使用 `Authorization: Bearer <AUTH_KEY>`，每小时按下表顺序发起 `POST`。每次请求返回 `202` 和 `taskId` 后，轮询 `GET /api/tasks/:taskId`，等 `done` 为 `true` 再启动下一步。结果包含 `total`、`success`、`failed`、`skipped` 和各项 `results`。任务在进程内执行，完成后保留一小时。
 
-| 顺序 | 接口 | 内容 |
-| --- | --- | --- |
-| 1 | `/api/tasks/site-check` | 检测已启用的站点 |
-| 2 | `/api/tasks/account-sync?skipModels=true` | 同步账号、余额、用量和 Key，将模型拉取留给第 4 步 |
-| 3 | `/api/tasks/account-checkin` | 签到；Sub2API 和当天已签到的 New API 账号计入 `skipped` |
-| 4 | `/api/tasks/key-model-sync` | 拉取已启用 Key 的模型 |
+| 顺序 | 接口 | 内容 | 并发站点数（默认） |
+| --- | --- | --- | --- |
+| 1 | `/api/tasks/site-check` | 检测已启用的站点 | `SITE_CHECK_CONCURRENCY=32` |
+| 2 | `/api/tasks/account-sync?skipModels=true` | 同步账号、余额、用量和 Key，将模型拉取留给第 4 步 | `ACCOUNT_SYNC_CONCURRENCY=16` |
+| 3 | `/api/tasks/account-checkin` | 签到；Sub2API 和当天已签到的 New API 账号计入 `skipped` | `ACCOUNT_CHECKIN_CONCURRENCY=32` |
+| 4 | `/api/tasks/key-model-sync` | 拉取已启用 Key 的模型，每个 Key 用一条 SQL 批量写入模型 | `KEY_MODEL_SYNC_CONCURRENCY=8` |
+
+同一站点的任务按入队顺序执行，不同站点可并发。四类批量任务与单项检测、签到、拉取共用每进程的总上限 `TASK_CONCURRENCY=32`。上表按批量任务类型进一步限制站点数。例如，32 个 New API 站点同时检测时，每站并行获取状态和性能数据，最多可同时发出 64 个 HTTP 请求。账号检测附带的新 Key 模型拉取计入账号检测任务。
+
+`DATABASE_POOL_SIZE` 控制每个进程的 PostgreSQL 连接数上限，默认 10。Sub2API 令牌轮换在开启事务前排队，同时最多使用连接池的一半（向下取整，至少 1 个）。这些环境变量均可选，取正整数，修改后重启服务生效。部署多个进程时，请按数据库总连接配额分配每个进程的上限。
 
 账号检测会按需轮换 Sub2API 的两种令牌。JWT 缺失、过期、剩余有效期达到提前量，或距上次续期已满 22 小时，都会触发续期。提前量取 2 小时和 JWT 有效期一半中的较小值。比如 24 小时有效的 JWT，在第 22 小时开始续期。遇到「登录失败，需人工处理」时，在上游完成验证，再编辑账号填写新的 `refresh_token`。
 

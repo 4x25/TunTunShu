@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createLimiter, limits } from "./concurrency.ts";
 import { database } from "./db/client.ts";
 import { UpstreamError, type AccountAuth } from "./newapi.ts";
 import * as sub from "./sub2api.ts";
@@ -15,12 +16,16 @@ export type AccountSession = AccountAuth & {
 
 type LockedSession = AccountSession & { refresh_token: string | null; refresh_retry_at: Date | null };
 
+// Rotation holds a transaction across an upstream request. Queue before BEGIN
+// so slow renewals leave connections for other work.
+const withRotationSlot = createLimiter(Math.max(1, Math.floor(limits.DATABASE_POOL_SIZE / 2)));
+
 export async function enrollSub(
   siteId: string, origin: string, refreshToken: string, name?: string | null, existing?: AccountSession,
 ) {
   const db = database();
   const fingerprint = createHash("sha256").update(`${origin}\0${refreshToken}`).digest("hex");
-  const pair = await db.begin(async tx => {
+  const pair = await withRotationSlot(() => db.begin(async tx => {
     const [site] = await tx`select id from tts.sites where id=${siteId} and origin=${origin}
       and site_type='sub2api' for update`;
     if (!site) throw new UpstreamError(409, "site_changed", "站点已变更，请重新选择后提交");
@@ -33,7 +38,7 @@ export async function enrollSub(
     await tx`insert into tts.sub2api_enrollments ${tx({ site_id: siteId, fingerprint, ...tokens })}
       on conflict(site_id,fingerprint) do update set ${tx(tokens)}`;
     return tokens;
-  });
+  }));
   // Retrying a failed identity lookup reuses the staged pair, without replacing a working account.
   const user = await sub.profile(origin, pair.access_token);
   if (existing && user.id !== existing.user_id)
@@ -66,7 +71,7 @@ async function renew<T extends AccountSession>(account: T, rejected = false): Pr
 
   // A second worker must see the committed pair before deciding whether to rotate.
   // Finish this transaction before doing any profile, Key or model work.
-  const result = await database().begin(async tx => {
+  const result = await withRotationSlot(() => database().begin(async tx => {
     const [row] = await tx<LockedSession[]>`select a.access_token,a.refresh_token,a.refresh_retry_at,
       a.auth_error,a.token_refreshed_at,a.access_token_expires_at
       from tts.accounts a join tts.sites s on s.id=a.site_id
@@ -102,7 +107,7 @@ async function renew<T extends AccountSession>(account: T, rejected = false): Pr
       token_refreshed_at: pair.token_refreshed_at,
       access_token_expires_at: pair.access_token_expires_at,
     };
-  });
+  }));
   if ("failure" in result) throw result.failure;
   return { ...account, ...result, auth_error: null };
 }
