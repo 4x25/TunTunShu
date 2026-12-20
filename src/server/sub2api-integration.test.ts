@@ -38,7 +38,7 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     await migrate(db());
   });
   beforeEach(async () => {
-    await db()`truncate tts.sites,tts.system_task_logs restart identity cascade`;
+    await db()`truncate public.sites,public.system_task_logs restart identity cascade`;
     rotations = 0;
     incomplete = failUsage = false;
     keys = [upstreamKey];
@@ -103,12 +103,12 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
       quota_per_unit: 1000000, site_checkin_enabled: false, status: "healthy" }]);
     expect(JSON.stringify(items)).not.toMatch(/rt-1|jwt-1/);
     expect((await api("/upstream-models")).items).toMatchObject([{ name: "example-model", perf: { state: "unsupported" } }]);
-    await db()`update tts.accounts set access_token_expires_at=now(), token_refreshed_at=now()-interval '1 day'`;
+    await db()`update public.accounts set access_token_expires_at=now(), token_refreshed_at=now()-interval '1 day'`;
     keys = [];
     incomplete = failUsage = true;
     expect(await batch("site-check")).toMatchObject({ success: 1 });
     expect(await batch("account-sync?skipModels=true")).toMatchObject({ failed: 1 });
-    expect(await db()`select access_token,refresh_token,status,used_quota from tts.accounts`)
+    expect(await db()`select access_token,refresh_token,status,used_quota from public.accounts`)
       .toEqual([{ access_token: "jwt-2", refresh_token: "rt-2", status: "healthy", used_quota: "1234567" }]);
     fetch.mockClear();
     expect(await batch("account-checkin")).toMatchObject({ skipped: 1 });
@@ -117,7 +117,7 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     expect(await batch("key-model-sync")).toMatchObject({ success: 1 });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(rotations).toBe(2);
-    expect(JSON.stringify(await db()`select message from tts.system_task_logs`)).not.toMatch(/jwt-|rt-|synthetic-key/);
+    expect(JSON.stringify(await db()`select message from public.system_task_logs`)).not.toMatch(/jwt-|rt-|synthetic-key/);
   });
 
   it("does not create default API Keys in the service when enrolling an account", async () => {
@@ -138,20 +138,20 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
 
   it("serializes rotation across workers, handles an early expiry and pauses after a lost response", async () => {
     await enroll();
-    await db()`update tts.accounts set access_token_expires_at=now()`;
-    const [account] = await db()<AccountSession[]>`select a.*,s.origin from tts.accounts a join tts.sites s on s.id=a.site_id`;
+    await db()`update public.accounts set access_token_expires_at=now()`;
+    const [account] = await db()<AccountSession[]>`select a.*,s.origin from public.accounts a join public.sites s on s.id=a.site_id`;
     const read = () => readSub(account, async current => current.access_token);
     expect(await Promise.all([read(), read()])).toEqual(["jwt-2", "jwt-2"]);
     expect(rotations).toBe(2);
     fetch.mockResolvedValueOnce(Response.json({ code: "TOKEN_EXPIRED", message: "Token has expired" }, { status: 401 }));
     expect(await api("/accounts/1/sync", "POST")).toMatchObject({ ok: true });
     expect(rotations).toBe(3);
-    await db()`update tts.accounts set access_token_expires_at=now()`;
+    await db()`update public.accounts set access_token_expires_at=now()`;
     fetch.mockClear().mockRejectedValueOnce(new Error("timeout"));
     expect(await api("/accounts/1/sync", "POST")).toMatchObject({ ok: false });
     expect(await api("/accounts/1/sync", "POST")).toMatchObject({ ok: false });
     expect(fetch).toHaveBeenCalledTimes(1);
-    await db()`update tts.accounts set refresh_retry_at=null`;
+    await db()`update public.accounts set refresh_retry_at=null`;
     fetch.mockResolvedValueOnce(Response.json({ code: 401, reason: "REFRESH_TOKEN_INVALID" }, { status: 401 }));
     expect(await api("/accounts/1/sync", "POST")).toMatchObject({ ok: false, error: expect.stringContaining("登录失败，需人工处理") });
     expect((await api("/accounts")).items).toMatchObject([{ status: "invalid", auth_error: "manual_required" }]);
@@ -179,13 +179,13 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     await inventoryStarted;
     keys.push({ ...upstreamKey, id: 21, key: "concurrent-key", name: "Concurrent" });
     await db().begin(async tx => {
-      await tx`insert into tts.api_keys(account_id,upstream_token_id,name,key,upstream_status)
+      await tx`insert into public.api_keys(account_id,upstream_token_id,name,key,upstream_status)
         values (1,21,'Concurrent','concurrent-key',1)`;
-      await tx`update tts.accounts set key_snapshot_version=key_snapshot_version+1 where id=1`;
+      await tx`update public.accounts set key_snapshot_version=key_snapshot_version+1 where id=1`;
     });
     release();
     expect(await pendingSync).toMatchObject({ ok: false });
-    expect(await db()`select upstream_token_id,key from tts.api_keys order by upstream_token_id`)
+    expect(await db()`select upstream_token_id,key from public.api_keys order by upstream_token_id`)
       .toContainEqual({ upstream_token_id: "21", key: "concurrent-key" });
   });
 
@@ -198,27 +198,27 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
         return Response.json({ data: visible ? [{ id: "example-model" }] : [] });
       return upstream(url, options);
     });
-    await db()`insert into tts.models(name) values ('mapped') on conflict do nothing`;
-    await db()`update tts.upstream_models set model_id=(select id from tts.models where name='mapped'),
+    await db()`insert into public.models(name) values ('mapped') on conflict do nothing`;
+    await db()`update public.upstream_models set model_id=(select id from public.models where name='mapped'),
       endpoint_type='claude_messages',enabled=false where name='example-model'`;
     visible = false;
     expect(await batch("key-model-sync")).toMatchObject({ success: 1 });
-    expect(await db()`select u.name,u.model_id,u.endpoint_type,u.enabled,u.status from tts.upstream_models u`)
+    expect(await db()`select u.name,u.model_id,u.endpoint_type,u.enabled,u.status from public.upstream_models u`)
       .toEqual([{ name: "example-model", model_id: "1", endpoint_type: "claude_messages", enabled: false, status: "unavailable" }]);
     visible = true;
     expect(await batch("key-model-sync")).toMatchObject({ success: 1 });
-    expect(await db()`select u.name,u.model_id,u.endpoint_type,u.enabled,u.status from tts.upstream_models u`)
+    expect(await db()`select u.name,u.model_id,u.endpoint_type,u.enabled,u.status from public.upstream_models u`)
       .toEqual([{ name: "example-model", model_id: "1", endpoint_type: "claude_messages", enabled: false, status: "healthy" }]);
   });
 
   it("serves a valid Sub2API access token even inside the scheduled renewal window", async () => {
     await enroll();
     fetch.mockClear();
-    await db()`update tts.accounts set token_refreshed_at=now()-interval '23 hours',access_token_expires_at=now()+interval '1 hour'`;
+    await db()`update public.accounts set token_refreshed_at=now()-interval '23 hours',access_token_expires_at=now()+interval '1 hour'`;
     expect(await api("/accounts/1/credentials")).toEqual({
       origin, site_type: "sub2api", user_id: "7", access_token: "jwt-1",
     });
-    await db()`update tts.accounts set access_token_expires_at=now()-interval '1 second'`;
+    await db()`update public.accounts set access_token_expires_at=now()-interval '1 second'`;
     await api("/accounts/1/credentials", "GET", undefined, 409);
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -260,7 +260,7 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     await api("/api-keys/1", "PATCH", { group: "12", name: "Changed" }, 409);
     await api("/api-keys/1", "DELETE", undefined, 409);
     expect(writes).toEqual([]);
-    expect(await db()`select key,upstream_status from tts.api_keys where id=1`)
+    expect(await db()`select key,upstream_status from public.api_keys where id=1`)
       .toEqual([{ key: "synthetic-key", upstream_status: 1 }]);
   });
 
@@ -286,8 +286,8 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
 
   it("rejects a New API credential update based on a stale account version", async () => {
     const newOrigin = "https://new.example";
-    await db()`insert into tts.sites(origin,name,site_type) values (${newOrigin},'New','new_api')`;
-    await db()`insert into tts.accounts(site_id,user_id,name,access_token)
+    await db()`insert into public.sites(origin,name,site_type) values (${newOrigin},'New','new_api')`;
+    await db()`insert into public.accounts(site_id,user_id,name,access_token)
       values (2,'8','Existing','initial-pat')`;
     let probeStarted!: () => void;
     let finishProbe!: () => void;
@@ -309,12 +309,12 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
       body: JSON.stringify({ userId: "9", accessToken: "first-pat" }),
     });
     await started;
-    await db()`update tts.accounts set user_id='10',access_token='second-pat',
+    await db()`update public.accounts set user_id='10',access_token='second-pat',
       credential_version=credential_version+1 where id=1`;
     finishProbe();
     const reply = await pending;
     expect(reply.status).toBe(409);
-    expect(await db()`select user_id,access_token,credential_version from tts.accounts where id=1`)
+    expect(await db()`select user_id,access_token,credential_version from public.accounts where id=1`)
       .toEqual([{ user_id: "10", access_token: "second-pat", credential_version: "1" }]);
   });
 

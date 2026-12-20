@@ -115,7 +115,7 @@ async function json(request: Request): Promise<unknown> {
 async function accountAuth(accountId: string) {
   const [row] = await database()<ManagedAccount[]>`select a.id,s.origin,s.site_type,a.user_id,a.access_token,a.refresh_token,a.site_id,
     a.credential_version,a.access_token_expires_at,a.token_refreshed_at,a.auth_error,
-    s.status_data->'checkin_enabled' as checkin_enabled from tts.accounts a join tts.sites s on s.id=a.site_id where a.id=${accountId}`;
+    s.status_data->'checkin_enabled' as checkin_enabled from public.accounts a join public.sites s on s.id=a.site_id where a.id=${accountId}`;
   if (!row) throw new Missing("账号不存在");
   return row;
 }
@@ -161,8 +161,8 @@ async function syncKeys(accountId: string, auth: ManagedAccount) {
   const db = database();
   const local = await db<
     { id: string | null; upstream_token_id: string | null; key: string | null; key_snapshot_version: string }[]
-  >`select a.key_snapshot_version,k.id,k.upstream_token_id,k.key from tts.accounts a
-    left join tts.api_keys k on k.account_id=a.id where a.id=${accountId}`;
+  >`select a.key_snapshot_version,k.id,k.upstream_token_id,k.key from public.accounts a
+    left join public.api_keys k on k.account_id=a.id where a.id=${accountId}`;
   if (!local.length) throw new Error("账号已变更，请重新同步");
   const snapshotVersion = local[0].key_snapshot_version;
   const snapshot = local.filter((row): row is typeof row & { id: string; key: string } => row.id !== null && row.key !== null);
@@ -185,7 +185,7 @@ async function syncKeys(accountId: string, auth: ManagedAccount) {
   const { newKeys, removedKeys } = await db.begin(async (tx) => {
     const [current] = await tx<
       (Site & { access_token: string; credential_version: string; key_snapshot_version: string; user_id: string })[]
-    >`select a.access_token,a.credential_version,a.key_snapshot_version,a.user_id,s.origin,s.site_type from tts.accounts a join tts.sites s on s.id=a.site_id where a.id=${accountId} for update of a`;
+    >`select a.access_token,a.credential_version,a.key_snapshot_version,a.user_id,s.origin,s.site_type from public.accounts a join public.sites s on s.id=a.site_id where a.id=${accountId} for update of a`;
     if (
       !current ||
       current.credential_version !== auth.credential_version || current.key_snapshot_version !== snapshotVersion || current.site_type !== auth.site_type ||
@@ -201,16 +201,16 @@ async function syncKeys(accountId: string, auth: ManagedAccount) {
       if (!key) throw new Error("上游 Key 列表不完整");
       const [row] = await tx<
         { id: string }[]
-      >`insert into tts.api_keys(account_id,upstream_token_id,name,key,upstream_status)
+      >`insert into public.api_keys(account_id,upstream_token_id,name,key,upstream_status)
         values (${accountId},${token.id},${token.name},${key},${token.status}) on conflict(account_id,key) do update
         set upstream_token_id=excluded.upstream_token_id,name=excluded.name,upstream_status=excluded.upstream_status returning id`;
       retained.push(row.id);
       if (!existingIds.has(row.id) && token.status === 1) added.push(row.id);
     }
     const removed = existingIds.size
-      ? await tx`delete from tts.api_keys where account_id=${accountId} and id=any(${[...existingIds]}::bigint[]) and not(id=any(${retained}::bigint[]))`
+      ? await tx`delete from public.api_keys where account_id=${accountId} and id=any(${[...existingIds]}::bigint[]) and not(id=any(${retained}::bigint[]))`
       : { count: 0 };
-    await tx`update tts.accounts set key_snapshot_version=key_snapshot_version+1 where id=${accountId}`;
+    await tx`update public.accounts set key_snapshot_version=key_snapshot_version+1 where id=${accountId}`;
     return { newKeys: added, removedKeys: removed.count };
   });
   return { count: values.length, newKeys, removedKeys };
@@ -231,7 +231,7 @@ async function modelSync(keyId: string) {
       site_id: string;
       account_id: string;
     }[]
-  >`select k.key,s.origin,s.site_type,k.upstream_status,a.site_id,k.account_id from tts.api_keys k join tts.accounts a on a.id=k.account_id join tts.sites s on s.id=a.site_id where k.id=${keyId}`;
+  >`select k.key,s.origin,s.site_type,k.upstream_status,a.site_id,k.account_id from public.api_keys k join public.accounts a on a.id=k.account_id join public.sites s on s.id=a.site_id where k.id=${keyId}`;
   if (!key) throw new Missing("Key 不存在");
   if (key.upstream_status !== 1) throw new Error("只能拉取已启用 Key 的模型");
   const result = await (async () => {
@@ -260,9 +260,9 @@ async function modelSync(keyId: string) {
   })().catch(async (error) => {
     await db.begin(async (tx) => {
       if (error instanceof UpstreamError && [401, 403].includes(error.status)) {
-        await tx`update tts.api_keys set status='invalid' where id=${keyId} and key=${key.key}`;
+        await tx`update public.api_keys set status='invalid' where id=${keyId} and key=${key.key}`;
       }
-      await tx`insert into tts.system_task_logs(task_type,status,site_id,account_id,api_key_id,message)
+      await tx`insert into public.system_task_logs(task_type,status,site_id,account_id,api_key_id,message)
         values ('api_key_model_sync','failed',${key.site_id},${key.account_id},${keyId},'上游模型列表同步失败')`;
     });
     throw error;
@@ -271,20 +271,20 @@ async function modelSync(keyId: string) {
   await db.begin(async (tx) => {
     const [current] = await tx<
       { key: string; upstream_status: number | null }[]
-    >`select key,upstream_status from tts.api_keys where id=${keyId} for update`;
+    >`select key,upstream_status from public.api_keys where id=${keyId} for update`;
     if (current?.key !== key.key || current.upstream_status !== 1)
       throw new Error("Key 已变更，请重试");
-    await tx`insert into tts.upstream_models as existing (api_key_id,name,status,endpoint_type)
+    await tx`insert into public.upstream_models as existing (api_key_id,name,status,endpoint_type)
       select ${keyId},name,'healthy',endpoint_type
       from unnest(${modelNames}::text[],${modelNames.map(defaultEndpointType)}::text[]) as incoming(name,endpoint_type)
       on conflict(api_key_id,name) do update set status=excluded.status
       where existing.status <> excluded.status`;
     if (key.site_type === "sub2api")
-      await tx`update tts.upstream_models set status='unavailable' where api_key_id=${keyId} and not(name=any(${modelNames}::text[]))`;
+      await tx`update public.upstream_models set status='unavailable' where api_key_id=${keyId} and not(name=any(${modelNames}::text[]))`;
     else
-      await tx`delete from tts.upstream_models where api_key_id=${keyId} and not(name=any(${modelNames}::text[]))`;
-    await tx`update tts.api_keys set status='healthy' where id=${keyId}`;
-    await tx`insert into tts.system_task_logs(task_type,status,site_id,account_id,api_key_id,message)
+      await tx`delete from public.upstream_models where api_key_id=${keyId} and not(name=any(${modelNames}::text[]))`;
+    await tx`update public.api_keys set status='healthy' where id=${keyId}`;
+    await tx`insert into public.system_task_logs(task_type,status,site_id,account_id,api_key_id,message)
       values ('api_key_model_sync','success',${key.site_id},${key.account_id},${keyId},${`models=${modelNames.length}`})`;
   });
   return { count: modelNames.length, models: modelNames.toSorted() };
@@ -300,12 +300,12 @@ function detectionError(error: unknown, secret?: string) {
 
 async function detectSite(siteId: string) {
   const db = database();
-  const [site] = await db<Site[]>`select origin,site_type from tts.sites where id=${siteId}`;
+  const [site] = await db<Site[]>`select origin,site_type from public.sites where id=${siteId}`;
   if (!site) throw new Missing("站点不存在");
   const isSub = site.site_type === "sub2api";
   const [auth] = isSub ? [] : await db<
     AccountAuth[]
-  >`select ${site.origin}::text as origin,user_id,access_token from tts.accounts where site_id=${siteId} order by enabled desc,id limit 1`;
+  >`select ${site.origin}::text as origin,user_id,access_token from public.accounts where site_id=${siteId} order by enabled desc,id limit 1`;
   const [probe, perf] = await Promise.all([
     (isSub ? sub.siteStatus(site.origin) : newApi(site.origin, "/api/status"))
       .then((data) => ({ data }) as const)
@@ -333,8 +333,8 @@ async function detectSite(siteId: string) {
       ? detectionError(probe.error)
       : "上游状态接口未返回足够的有效信息";
   await db.begin(async (tx) => {
-    await tx`update tts.sites set status=${status},status_data=${healthy ? db.json(fields) : null},perf_metrics=${db.json(perf)},last_checked_at=now() where id=${siteId} and origin=${site.origin} and site_type=${site.site_type}`;
-    await tx`insert into tts.system_task_logs(task_type,status,site_id,message) values ('site_health_check',${healthy ? "success" : "failed"},${siteId},${error ?? `perf=${perf.state}`})`;
+    await tx`update public.sites set status=${status},status_data=${healthy ? db.json(fields) : null},perf_metrics=${db.json(perf)},last_checked_at=now() where id=${siteId} and origin=${site.origin} and site_type=${site.site_type}`;
+    await tx`insert into public.system_task_logs(task_type,status,site_id,message) values ('site_health_check',${healthy ? "success" : "failed"},${siteId},${error ?? `perf=${perf.state}`})`;
   });
   return { ok: !!healthy, status, error };
 }
@@ -366,7 +366,7 @@ for (const [index, route] of names.entries()) {
       db`s.id,s.name,s.origin,s.site_type,s.enabled,s.status,s.remark`,
       db`a.id,a.site_id,s.site_type,a.user_id,a.name,a.enabled,a.status,a.auth_error,a.quota,a.used_quota,a.checkin_status,a.checkin_date,a.checkin_quota,
         coalesce(a.checkin_status='checked' and a.checkin_date=${today()},false) as checked_today,
-        (select message from tts.system_task_logs where account_id=a.id and task_type='account_checkin' order by id desc limit 1) as checkin_message,
+        (select message from public.system_task_logs where account_id=a.id and task_type='account_checkin' order by id desc limit 1) as checkin_message,
         s.name as site_name,s.origin as site_origin,
         case when s.site_type='sub2api' then 'false'::jsonb else s.status_data->'checkin_enabled' end as site_checkin_enabled,
         case when s.site_type='sub2api' then to_jsonb(${sub.quotaPerUnit}::int) else s.status_data->'quota_per_unit' end as quota_per_unit`,
@@ -375,16 +375,16 @@ for (const [index, route] of names.entries()) {
     ];
     const joins = [
       db``,
-      db`left join tts.accounts a on a.site_id=s.id`,
-      db`left join tts.api_keys k on k.account_id=a.id`,
-      db`left join tts.upstream_models u on u.api_key_id=k.id left join tts.models m on m.id=u.model_id`,
+      db`left join public.accounts a on a.site_id=s.id`,
+      db`left join public.api_keys k on k.account_id=a.id`,
+      db`left join public.upstream_models u on u.api_key_id=k.id left join public.models m on m.id=u.model_id`,
     ];
     const pattern = (value: string) => `%${value.replace(/[\\%_]/g, "\\$&")}%`;
     const depth = Math.max(
       index,
       q.modelQ ? 3 : q.apiKeyQ ? 2 : q.accountQ ? 1 : 0,
     );
-    const from = db`from tts.sites s ${db` `.join(joins.slice(1, depth + 1))} where ${db(aliases[index])}.id is not null
+    const from = db`from public.sites s ${db` `.join(joins.slice(1, depth + 1))} where ${db(aliases[index])}.id is not null
       ${q.siteId && index >= 1 ? db`and s.id=${q.siteId}` : db``}
       ${q.accountId && index >= 2 ? db`and a.id=${q.accountId}` : db``}
       ${q.apiKeyId && index >= 3 ? db`and k.id=${q.apiKeyId}` : db``}
@@ -403,7 +403,7 @@ for (const [index, route] of names.entries()) {
       index === 3 && items.length
         ? await db<
             { id: string; perf_metrics: unknown }[]
-          >`select id,case when site_type='sub2api' then '{"state":"unsupported"}'::jsonb else perf_metrics end as perf_metrics from tts.sites where id=any(${[...new Set(items.map((item) => item.perf_site_id))]}::bigint[])`
+          >`select id,case when site_type='sub2api' then '{"state":"unsupported"}'::jsonb else perf_metrics end as perf_metrics from public.sites where id=any(${[...new Set(items.map((item) => item.perf_site_id))]}::bigint[])`
         : [];
     const bySite = new Map(caches.map((row) => [row.id, row.perf_metrics]));
     const output =
@@ -431,7 +431,7 @@ function probeSite(origin: string) {
 
 resources.get("/sites/:id", async (c) => {
   const siteId = id.parse(c.req.param("id"));
-  const [site] = await database()`select id,name,origin,site_type from tts.sites where id=${siteId}`;
+  const [site] = await database()`select id,name,origin,site_type from public.sites where id=${siteId}`;
   if (!site) throw new Missing("站点不存在");
   return c.json(site);
 });
@@ -449,9 +449,9 @@ resources.post("/sites", async (c) => {
   const name = form.name ?? form.detectedName ?? info?.name ?? new URL(form.origin).host;
   const siteType = form.siteType ?? info?.siteType ?? "new_api";
   const [row] =
-    await database()`insert into tts.sites(origin,name,site_type,remark) values(${form.origin},${name},${siteType},${form.remark ?? null})
-      on conflict(origin) do update set name=coalesce(${form.name ?? null},tts.sites.name),remark=coalesce(${form.remark ?? null},tts.sites.remark)
-      where ${!form.siteType} or tts.sites.site_type=excluded.site_type returning id`;
+    await database()`insert into public.sites(origin,name,site_type,remark) values(${form.origin},${name},${siteType},${form.remark ?? null})
+      on conflict(origin) do update set name=coalesce(${form.name ?? null},public.sites.name),remark=coalesce(${form.remark ?? null},public.sites.remark)
+      where ${!form.siteType} or public.sites.site_type=excluded.site_type returning id`;
   if (!row) throw new Conflict("该地址已录入为其他站点类型，请先编辑站点");
   void withSite(row.id, () => detectSite(row.id)).catch(() => undefined);
   return c.json({ success: true, id: row.id });
@@ -474,22 +474,22 @@ resources.patch("/sites/:id", async (c) => {
     const db = database();
     return db.begin(async (tx) => {
       const [locked] =
-        await tx`select id,origin,site_type from tts.sites where id=${siteId} for update`;
+        await tx`select id,origin,site_type from public.sites where id=${siteId} for update`;
       if (!locked) throw new Missing("站点不存在");
       if (form.origin && form.origin !== locked.origin) {
-        const [account] = await tx`select id from tts.accounts where site_id=${siteId} limit 1`;
+        const [account] = await tx`select id from public.accounts where site_id=${siteId} limit 1`;
         if (account) throw new Conflict("该站点已有账号，不能直接更改 Origin");
       }
       if (form.siteType && form.siteType !== locked.site_type) {
-        const [account] = await tx`select id from tts.accounts where site_id=${siteId} limit 1`;
+        const [account] = await tx`select id from public.accounts where site_id=${siteId} limit 1`;
         if (account) throw new Conflict("该站点已有账号，切换类型前请先移除关联账号");
-        await tx`update tts.sites set status='unknown',status_data=null,perf_metrics=null where id=${siteId}`;
+        await tx`update public.sites set status='unknown',status_data=null,perf_metrics=null where id=${siteId}`;
       }
       const fields = Object.fromEntries(
         Object.entries(changes).filter(([, value]) => value !== undefined),
       ) as Record<string, string | boolean | null>;
       if (Object.keys(fields).length)
-        await tx`update tts.sites set ${tx(fields)} where id=${siteId}`;
+        await tx`update public.sites set ${tx(fields)} where id=${siteId}`;
       return { id: siteId };
     });
   });
@@ -505,7 +505,7 @@ function syncEnrolledAccount(siteId: string, id: string) {
 resources.post("/accounts", async (c) => {
   const form = accountForm.parse(await json(c.req.raw));
   const db = database();
-  const [site] = await db<Site[]>`select origin,site_type from tts.sites where id=${form.siteId}`;
+  const [site] = await db<Site[]>`select origin,site_type from public.sites where id=${form.siteId}`;
   if (!site) throw new Missing("站点不存在");
   if (form.siteOrigin && form.siteOrigin !== site.origin) throw new Conflict("站点地址已变更，请重新打开账号表单");
   if (site.site_type === "sub2api") {
@@ -543,11 +543,11 @@ resources.post("/accounts", async (c) => {
     db.begin(async (tx) => {
       const [locked] = await tx<
         { origin: string }[]
-      >`select origin from tts.sites where id=${form.siteId} and site_type='new_api' for update`;
+      >`select origin from public.sites where id=${form.siteId} and site_type='new_api' for update`;
       if (locked?.origin !== auth.origin || (form.siteOrigin && locked.origin !== form.siteOrigin))
         throw new Conflict("站点已变更，请重新选择后提交");
       const [row] =
-        await tx`insert into tts.accounts(site_id,user_id,access_token,name) values (${form.siteId},${userId},${accessToken},${name}) on conflict(site_id,user_id) do update set name=coalesce(${form.name ?? null},tts.accounts.name),access_token=excluded.access_token,credential_version=tts.accounts.credential_version+1 returning id`;
+        await tx`insert into public.accounts(site_id,user_id,access_token,name) values (${form.siteId},${userId},${accessToken},${name}) on conflict(site_id,user_id) do update set name=coalesce(${form.name ?? null},public.accounts.name),access_token=excluded.access_token,credential_version=public.accounts.credential_version+1 returning id`;
       return row;
     }),
   );
@@ -590,7 +590,7 @@ resources.patch("/accounts/:id", async (c) => {
     }
     if (userId && userId !== current.user_id) {
       const [key] =
-        await database()`select id from tts.api_keys where account_id=${accountId} limit 1`;
+        await database()`select id from public.api_keys where account_id=${accountId} limit 1`;
       if (key)
         throw new Conflict(
           "该账号已有上游 Key，请新增账号以保留正确的用户归属",
@@ -615,7 +615,7 @@ resources.patch("/accounts/:id", async (c) => {
         Object.entries(values).filter(([, value]) => value !== undefined),
       ) as Record<string, string | boolean | null>;
       const [updated] = await database().begin(async tx =>
-        tx`update tts.accounts set ${tx(fields)},credential_version=credential_version+1
+        tx`update public.accounts set ${tx(fields)},credential_version=credential_version+1
           where id=${accountId} and credential_version=${current.credential_version} returning id`,
       );
       if (!updated) throw new Conflict("账号凭据已变更，请重新打开后重试");
@@ -640,7 +640,7 @@ resources.get("/accounts/:id/credentials", async (c) => {
   const [account] = await database()<Pick<ManagedAccount,
     "origin" | "site_type" | "user_id" | "access_token" | "access_token_expires_at" | "auth_error"
   >[]>`select s.origin,s.site_type,a.user_id,a.access_token,a.access_token_expires_at,a.auth_error
-    from tts.accounts a join tts.sites s on s.id=a.site_id where a.id=${accountId}`;
+    from public.accounts a join public.sites s on s.id=a.site_id where a.id=${accountId}`;
   if (!account) throw new Missing("账号不存在");
   const { origin, site_type, user_id, access_token } = account;
   if (site_type === "sub2api") {
@@ -667,7 +667,7 @@ resources.post("/accounts/probe-name", async (c) => {
   const form = accountForm
     .pick({ siteId: true, userId: true, accessToken: true })
     .parse(await json(c.req.raw));
-  const [site] = await database()<Site[]>`select origin,site_type from tts.sites where id=${form.siteId}`;
+  const [site] = await database()<Site[]>`select origin,site_type from public.sites where id=${form.siteId}`;
   if (!site) throw new Missing("站点不存在");
   if (site.site_type === "sub2api") throw new Invalid("保存账号时自动获取名称");
   if (!form.accessToken) throw new Invalid("请填写访问令牌");
@@ -715,25 +715,25 @@ async function accountSync(accountId: string, models: "new" | "all" | "skip" = "
       try {
         const { auth: current, profile: data, usedQuota } = await verified;
         const used = usedQuota ?? await readSub(current, sub.usage);
-        await db`update tts.accounts set status='healthy',auth_error=null,quota=${data.quota},used_quota=${used},profile=${db.json({ username: data.username })},last_synced_at=now()
+        await db`update public.accounts set status='healthy',auth_error=null,quota=${data.quota},used_quota=${used},profile=${db.json({ username: data.username })},last_synced_at=now()
           where id=${accountId} and credential_version=${auth.credential_version} and user_id=${auth.user_id}
           and (auth_error is distinct from 'manual_required' or ${auth.site_type}::text='new_api')`;
         if (auth.site_type === "sub2api") return;
         const snapshot = await checkinSnapshot(auth);
         if (snapshot)
           await db.begin(async (tx) => {
-            const updated = await tx`update tts.accounts set
+            const updated = await tx`update public.accounts set
             checkin_status=case when ${snapshot.state}::text='unchecked' and checkin_status in ('manual_required','failed') then checkin_status else ${snapshot.state} end,
             checkin_date=${snapshot.record?.checkin_date ?? (snapshot.state === "checked" ? today() : null)},checkin_quota=${snapshot.record?.quota_awarded ?? null}
             where id=${accountId} and access_token=${auth.access_token} and user_id=${auth.user_id}`;
             if (updated.count && snapshot.state === "disabled")
-              await tx`update tts.sites set status_data=coalesce(status_data,'{}'::jsonb)||'{"checkin_enabled":false}'::jsonb where id=${auth.site_id} and origin=${auth.origin}`;
+              await tx`update public.sites set status_data=coalesce(status_data,'{}'::jsonb)||'{"checkin_enabled":false}'::jsonb where id=${auth.site_id} and origin=${auth.origin}`;
           });
       } catch (error) {
         if (auth.site_type === "sub2api") throw error;
         const code =
           error instanceof UpstreamError ? error.code : "invalid_payload";
-        await db`update tts.accounts set status=case when ${code}::text='network' then status else 'invalid' end,auth_error=${code} where id=${accountId} and access_token=${auth.access_token} and user_id=${auth.user_id}`;
+        await db`update public.accounts set status=case when ${code}::text='network' then status else 'invalid' end,auth_error=${code} where id=${accountId} and access_token=${auth.access_token} and user_id=${auth.user_id}`;
         throw error;
       }
     })(),
@@ -748,7 +748,7 @@ async function accountSync(accountId: string, models: "new" | "all" | "skip" = "
       ? (
           await db<
             { id: string }[]
-          >`select id from tts.api_keys where account_id=${accountId} and upstream_status=1`
+          >`select id from public.api_keys where account_id=${accountId} and upstream_status=1`
         ).map((row) => row.id)
       : keySync.newKeys;
     for (const key of keys) {
@@ -772,7 +772,7 @@ async function accountSync(accountId: string, models: "new" | "all" | "skip" = "
   const error = [...failures]
     .map(([detail, phases]) => `${phases.join(" / ")}：${detail}`)
     .join("\n") || undefined;
-  await db`insert into tts.system_task_logs(task_type,status,site_id,account_id,message)
+  await db`insert into public.system_task_logs(task_type,status,site_id,account_id,message)
     values ('account_quota_sync',${ok ? "success" : "failed"},${auth.site_id},${accountId},${`profile=${result[0].status} keys=${result[1].status}${error ? `; ${error}` : ""}`})`;
   return {
     ok,
@@ -790,7 +790,7 @@ resources.post("/accounts/:id/sync", async (c) => {
 async function keySite(keyId: string) {
   const [row] = await database()<
     { site_id: string }[]
-  >`select a.site_id from tts.api_keys k join tts.accounts a on a.id=k.account_id where k.id=${keyId}`;
+  >`select a.site_id from public.api_keys k join public.accounts a on a.id=k.account_id where k.id=${keyId}`;
   if (!row) throw new Missing("Key 不存在");
   return row.site_id;
 }
@@ -803,7 +803,7 @@ resources.post("/api-keys/:id/sync-models", async (c) => {
 });
 resources.get("/api-keys/:id/secret", async (c) => {
   const [row] =
-    await database()`select key from tts.api_keys where id=${id.parse(c.req.param("id"))}`;
+    await database()`select key from public.api_keys where id=${id.parse(c.req.param("id"))}`;
   if (!row) throw new Missing("Key 不存在");
   return c.json(row);
 });
@@ -845,15 +845,15 @@ resources.post("/api-keys", async (c) => {
     // Only import the new token. Account-wide reconciliation belongs to syncKeys.
     const db = database();
     const [row] = await db.begin(async tx => {
-      const [current] = await tx`select a.user_id,a.credential_version,s.origin,s.site_type from tts.accounts a
-        join tts.sites s on s.id=a.site_id where a.id=${accountId} for update of a`;
+      const [current] = await tx`select a.user_id,a.credential_version,s.origin,s.site_type from public.accounts a
+        join public.sites s on s.id=a.site_id where a.id=${accountId} for update of a`;
       if (current?.user_id !== auth.user_id || current.credential_version !== auth.credential_version ||
           current.origin !== auth.origin || current.site_type !== auth.site_type)
         throw new Conflict("账号已变更，请重新检测后重试");
       const [inserted] = await tx<{ id: string }[]>`
-        insert into tts.api_keys(account_id,upstream_token_id,name,key,upstream_status)
+        insert into public.api_keys(account_id,upstream_token_id,name,key,upstream_status)
         values (${accountId},${item.id},${item.name},${item.key},${item.status}) returning id`;
-      await tx`update tts.accounts set key_snapshot_version=key_snapshot_version+1 where id=${accountId}`;
+      await tx`update public.accounts set key_snapshot_version=key_snapshot_version+1 where id=${accountId}`;
       return [inserted];
     }).catch(error => {
       if ("code" in error && error.code === "23505") return [];
@@ -871,7 +871,7 @@ async function withKey<T>(
 ) {
   return withSite(await keySite(keyId), async () => {
     const db = database();
-    const [key] = await db<{ account_id: string; upstream_token_id: string | null; key: string }[]>`select account_id,upstream_token_id,key from tts.api_keys where id=${keyId}`;
+    const [key] = await db<{ account_id: string; upstream_token_id: string | null; key: string }[]>`select account_id,upstream_token_id,key from public.api_keys where id=${keyId}`;
     if (!key) throw new Missing("上游 Key 已不存在");
     const auth = await authorizeKeyOperation(key.account_id);
     if (auth.site_type === "sub2api") {
@@ -882,8 +882,8 @@ async function withKey<T>(
     return db.begin(async (tx) => {
       const [current] = await tx<
         { upstream_token_id: string | null; key: string }[]
-      >`select k.upstream_token_id,k.key from tts.api_keys k join tts.accounts a on a.id=k.account_id
-        join tts.sites s on s.id=a.site_id where k.id=${keyId} and a.id=${auth.id}
+      >`select k.upstream_token_id,k.key from public.api_keys k join public.accounts a on a.id=k.account_id
+        join public.sites s on s.id=a.site_id where k.id=${keyId} and a.id=${auth.id}
         and a.credential_version=${auth.credential_version} and a.user_id=${auth.user_id}
         and s.origin=${auth.origin} and s.site_type=${auth.site_type} for update of a,k`;
       if (!current) throw new Conflict("账号或 Key 已变更，请重试");
@@ -915,16 +915,16 @@ resources.patch("/api-keys/:id", async (c) => {
       const current = "enabled" in form ? null : await sub.keyDetail(auth, tokenId);
       const updated = await sub.updateKey(auth, tokenId, form);
       written = true;
-      await tx`update tts.api_keys set name=${updated.name},upstream_status=${updated.status} where id=${keyId}`;
-      await tx`update tts.accounts set key_snapshot_version=key_snapshot_version+1 where id=${auth.id}`;
+      await tx`update public.api_keys set name=${updated.name},upstream_status=${updated.status} where id=${keyId}`;
+      await tx`update public.accounts set key_snapshot_version=key_snapshot_version+1 where id=${auth.id}`;
       if ("enabled" in form) return { ok: true, enabled: updated.status === 1 };
       return { id: keyId, refreshModels: updated.group !== current?.group, status: updated.status };
     }
     if ("enabled" in form) {
       const status = await setUpstreamKeyEnabled(auth, tokenId, form.enabled);
       written = true;
-      await tx`update tts.api_keys set upstream_token_id=${tokenId},upstream_status=${status} where id=${keyId}`;
-      await tx`update tts.accounts set key_snapshot_version=key_snapshot_version+1 where id=${auth.id}`;
+      await tx`update public.api_keys set upstream_token_id=${tokenId},upstream_status=${status} where id=${keyId}`;
+      await tx`update public.accounts set key_snapshot_version=key_snapshot_version+1 where id=${auth.id}`;
       return { ok: true, enabled: form.enabled };
     }
     const settings = await keySettings(auth, form);
@@ -932,8 +932,8 @@ resources.patch("/api-keys/:id", async (c) => {
     await updateKey(auth, current, settings);
     written = true;
     const updated = await keyDetail(auth, tokenId);
-    await tx`update tts.api_keys set name=${updated.name},upstream_token_id=${tokenId},upstream_status=${updated.status} where id=${keyId}`;
-    await tx`update tts.accounts set key_snapshot_version=key_snapshot_version+1 where id=${auth.id}`;
+    await tx`update public.api_keys set name=${updated.name},upstream_token_id=${tokenId},upstream_status=${updated.status} where id=${keyId}`;
+    await tx`update public.accounts set key_snapshot_version=key_snapshot_version+1 where id=${auth.id}`;
     return { id: keyId, refreshModels: updated.group !== current.group, status: updated.status };
   }).catch((error) => {
     if (!written) throw error;
@@ -952,8 +952,8 @@ resources.delete("/api-keys/:id", async (c) => {
   await withKey(keyId, async (auth, tokenId, tx) => {
     await (auth.site_type === "sub2api" ? sub.deleteKey : deleteKey)(auth, tokenId);
     deleted = true;
-    await tx`delete from tts.api_keys where id=${keyId}`;
-    await tx`update tts.accounts set key_snapshot_version=key_snapshot_version+1 where id=${auth.id}`;
+    await tx`delete from public.api_keys where id=${keyId}`;
+    await tx`update public.accounts set key_snapshot_version=key_snapshot_version+1 where id=${auth.id}`;
   }).catch((error) => {
     if (!deleted) throw error;
     throw new Conflict("上游已删除 Key，本地同步失败，请检测账号");
@@ -963,13 +963,13 @@ resources.delete("/api-keys/:id", async (c) => {
 
 resources.get("/models", async (c) =>
   c.json(
-    await database()`select id,name,enabled from tts.models order by name`,
+    await database()`select id,name,enabled from public.models order by name`,
   ),
 );
 resources.post("/models", async (c) => {
   const { name } = modelForm.parse(await json(c.req.raw));
   const [row] =
-    await database()`insert into tts.models(name) values (${name}) returning id`;
+    await database()`insert into public.models(name) values (${name}) returning id`;
   return c.json(row, 201);
 });
 resources.post("/upstream-models/:id/test", async (c) => {
@@ -1019,9 +1019,9 @@ resources.post("/upstream-models/:id/create-mapping", async (c) => {
   const { name } = modelForm.parse(await json(c.req.raw));
   const row = await database().begin(async (tx) => {
     const [model] =
-      await tx`insert into tts.models(name) values (${name}) returning id`;
+      await tx`insert into public.models(name) values (${name}) returning id`;
     const updated =
-      await tx`update tts.upstream_models set model_id=${model.id} where id=${upstreamId}`;
+      await tx`update public.upstream_models set model_id=${model.id} where id=${upstreamId}`;
     if (!updated.count) throw new Missing("上游模型不存在");
     return model;
   });
@@ -1038,8 +1038,8 @@ async function patch(
     Object.entries(values).filter(([, value]) => value !== undefined),
   ) as Record<string, string | boolean | null>;
   const [row] = Object.keys(fields).length
-    ? await db`update ${db.identifier("tts", table)} set ${db(fields)} where id=${itemId} returning id`
-    : await db`select id from ${db.identifier("tts", table)} where id=${itemId}`;
+    ? await db`update ${db.identifier("public", table)} set ${db(fields)} where id=${itemId} returning id`
+    : await db`select id from ${db.identifier("public", table)} where id=${itemId}`;
   if (!row) throw new Missing("记录不存在");
   return row;
 }
@@ -1048,7 +1048,7 @@ for (const table of ["sites", "accounts"])
   resources.delete(`/${table}/:id`, async (c) => {
     const db = database();
     const result =
-      await db`delete from ${db.identifier("tts", table)} where id=${id.parse(c.req.param("id"))}`;
+      await db`delete from ${db.identifier("public", table)} where id=${id.parse(c.req.param("id"))}`;
     if (!result.count) throw new Missing("记录不存在");
     return c.json({ success: true });
   });
@@ -1087,15 +1087,15 @@ async function checkinAccount(accountId: string) {
       : messages[result.state];
   await db.begin(async (tx) => {
     const updated =
-      await tx`update tts.accounts set checkin_status=${result.state},
+      await tx`update public.accounts set checkin_status=${result.state},
       checkin_date=coalesce(${record?.checkin_date ?? null},checkin_date),
       checkin_quota=case when ${result.state}::text='checked' then ${record?.quota_awarded ?? null} else checkin_quota end,
       quota=coalesce(${quota?.id === auth.user_id ? quota.quota : null},quota),
       used_quota=coalesce(${quota?.id === auth.user_id ? quota.used_quota : null},used_quota)
       where id=${accountId} and user_id=${auth.user_id} and access_token=${auth.access_token}`;
     if (updated.count && result.state === "disabled")
-      await tx`update tts.sites set status_data=coalesce(status_data,'{}'::jsonb)||'{"checkin_enabled":false}'::jsonb where id=${auth.site_id} and origin=${auth.origin}`;
-    await tx`insert into tts.system_task_logs(task_type,status,site_id,account_id,message) values ('account_checkin',${status},${auth.site_id},${accountId},${message})`;
+      await tx`update public.sites set status_data=coalesce(status_data,'{}'::jsonb)||'{"checkin_enabled":false}'::jsonb where id=${auth.site_id} and origin=${auth.origin}`;
+    await tx`insert into public.system_task_logs(task_type,status,site_id,account_id,message) values ('account_checkin',${status},${auth.site_id},${accountId},${message})`;
   });
   return {
     ok: status === "success",
@@ -1124,14 +1124,14 @@ resources.post("/tasks/:kind", async (c) => {
   type Item = { id: string; siteId: string };
   const items: Item[] =
     kind === "site-check"
-      ? await db<Item[]>`select id,id as "siteId" from tts.sites where enabled`
+      ? await db<Item[]>`select id,id as "siteId" from public.sites where enabled`
       : kind === "key-model-sync"
         ? await db<
             Item[]
-          >`select k.id,s.id as "siteId" from tts.api_keys k join tts.accounts a on a.id=k.account_id join tts.sites s on s.id=a.site_id where s.enabled and a.enabled and k.upstream_status=1`
+          >`select k.id,s.id as "siteId" from public.api_keys k join public.accounts a on a.id=k.account_id join public.sites s on s.id=a.site_id where s.enabled and a.enabled and k.upstream_status=1`
         : await db<
             Item[]
-          >`select a.id,s.id as "siteId" from tts.accounts a join tts.sites s on s.id=a.site_id where s.enabled and a.enabled`;
+          >`select a.id,s.id as "siteId" from public.accounts a join public.sites s on s.id=a.site_id where s.enabled and a.enabled`;
   const checkedSites = new Set<string>();
   const taskId = startTask(
     kind,
@@ -1146,14 +1146,14 @@ resources.post("/tasks/:kind", async (c) => {
           await modelSync(itemId);
           return "success";
         case "account-checkin": {
-          const [account] = await db`select s.site_type,a.checkin_status,a.checkin_date from tts.accounts a
-            join tts.sites s on s.id=a.site_id where a.id=${itemId}`;
+          const [account] = await db`select s.site_type,a.checkin_status,a.checkin_date from public.accounts a
+            join public.sites s on s.id=a.site_id where a.id=${itemId}`;
           if (!account || account.site_type === "sub2api" ||
               (account.checkin_status === "checked" && account.checkin_date === today())) return "skipped";
           if (!checkedSites.has(siteId)) {
             checkedSites.add(siteId);
             const [site] =
-              await db`select status_data from tts.sites where id=${siteId}`;
+              await db`select status_data from public.sites where id=${siteId}`;
             if (!site?.status_data) await detectSite(siteId);
           }
           const result = await checkinAccount(itemId);

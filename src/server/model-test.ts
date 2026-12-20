@@ -321,7 +321,7 @@ function buildCase(kind: TestKind): CaseSpec {
 
 export async function resolveUpstreamTimeoutMs(): Promise<number> {
   const rows = await database()<{ value: string }[]>`
-    select value from tts.system_settings
+    select value from public.system_settings
     where key = 'upstream_header_timeout_seconds' limit 1
   `;
   const n = Number(rows[0]?.value ?? 60);

@@ -13,28 +13,27 @@ import {
 export async function migrate(db: Sql = database()) {
   await db.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(87623015)`;
-    await tx`create schema if not exists tts`;
-    await tx`create table if not exists tts.schema_migrations(version integer primary key)`;
+    await tx`create table if not exists public.schema_migrations(version integer primary key)`;
     if (
-      !(await tx`select version from tts.schema_migrations where version=1`)
+      !(await tx`select version from public.schema_migrations where version=1`)
         .length
     ) {
       await createBusinessTables(tx);
       await createTaskLogs(tx);
-      await tx`insert into tts.schema_migrations(version) values (1)`;
+      await tx`insert into public.schema_migrations(version) values (1)`;
     }
     if (
-      !(await tx`select version from tts.schema_migrations where version=2`)
+      !(await tx`select version from public.schema_migrations where version=2`)
         .length
     ) {
-      await tx`create table tts.legacy_import (snapshot text primary key, imported_at timestamptz not null default now())`;
-      await tx`insert into tts.schema_migrations(version) values (2)`;
+      await tx`create table public.legacy_import (snapshot text primary key, imported_at timestamptz not null default now())`;
+      await tx`insert into public.schema_migrations(version) values (2)`;
     }
     if (
-      !(await tx`select version from tts.schema_migrations where version=3`)
+      !(await tx`select version from public.schema_migrations where version=3`)
         .length
     ) {
-      await tx`create function tts.maintain_timestamps() returns trigger
+      await tx`create function public.maintain_timestamps() returns trigger
         language plpgsql as $$
         begin
           new.created_at := old.created_at;
@@ -51,19 +50,19 @@ export async function migrate(db: Sql = database()) {
         "schema_migrations",
         "legacy_import",
       ]);
-      await tx`insert into tts.schema_migrations(version) values (3)`;
+      await tx`insert into public.schema_migrations(version) values (3)`;
     }
-    if (!(await tx`select version from tts.schema_migrations where version=4`).length) {
+    if (!(await tx`select version from public.schema_migrations where version=4`).length) {
       await addUpstreamTypes(tx);
-      await tx`insert into tts.schema_migrations(version) values (4)`;
+      await tx`insert into public.schema_migrations(version) values (4)`;
     }
-    if (!(await tx`select version from tts.schema_migrations where version=5`).length) {
+    if (!(await tx`select version from public.schema_migrations where version=5`).length) {
       await addKeySnapshotVersion(tx);
-      await tx`insert into tts.schema_migrations(version) values (5)`;
+      await tx`insert into public.schema_migrations(version) values (5)`;
     }
-    if (!(await tx`select version from tts.schema_migrations where version=6`).length) {
+    if (!(await tx`select version from public.schema_migrations where version=6`).length) {
       await addSub2ApiLoginTickets(tx);
-      await tx`insert into tts.schema_migrations(version) values (6)`;
+      await tx`insert into public.schema_migrations(version) values (6)`;
     }
   });
 }

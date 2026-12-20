@@ -11,6 +11,6 @@ export function database() {
     max: limits.DATABASE_POOL_SIZE,
     connect_timeout: 10,
     idle_timeout: 20,
-    connection: { search_path: "tts,pg_catalog" },
+    connection: { search_path: "public" },
   }));
 }

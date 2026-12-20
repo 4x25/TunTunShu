@@ -98,23 +98,13 @@ const vectors = await client.embeddings.create({
 
 Clef 每次可提交 1–64 道题，选择题有 2–255 个选项，评分题有 2–10 个有序等级。`input` 可传文本或消息与工具调用记录，`input_json` 保留结构化数据。图片使用 PNG、JPEG 或 WebP 的 Base64 Data URL，每次最多 4 张。网关按出现顺序将图片放入 System One 的共享 `images`，在原位置以编号引用。决策和嵌入接口均一次返回完整 JSON。
 
-## 旧库导入与切换
+## 数据库迁移
 
-新应用使用 PostgreSQL `tts` schema。`npm run db:migrate` 初始化版本化结构，服务启动也会执行。旧 `public` 数据只在导入时读取。业务记录保留原 ID，新系统只记录自己的任务日志。
+应用使用 PostgreSQL `public` schema。`npm run db:migrate` 初始化版本化结构，服务启动时也会执行。迁移版本、业务记录、任务日志、索引、序列和时间戳触发器均保存在该 schema。
 
-从迁移版本 3 起，`tts` 下所有表都由 PostgreSQL 维护 `created_at` 和 `updated_at`。新增记录默认使用当前时间，之后只有记录内容发生变化时才刷新 `updated_at`。升级已有 `tts` 数据时，任务日志沿用创建时间，导入记录沿用导入时间，其余缺失时间用迁移时间补齐。导入旧 `public` 数据时保留原始时间，只有一个时间时用它补齐另一个，两者都缺失时用导入时间。
+从迁移版本 3 起，所有业务表和任务日志的 `created_at`、`updated_at` 均由 PostgreSQL 维护。新增记录默认使用当前时间，之后只有记录内容发生变化时才刷新 `updated_at`。升级已有表时，任务日志沿用创建时间，其余缺失时间用迁移时间补齐。
 
-```sh
-# 迁移预览：先停止新版实例，旧服务仍可使用 public
-npm run db:import-legacy
-
-# 正式切换：先停止旧服务与预览实例，再导入最终快照，然后启动新版
-npm run db:import-legacy -- --final
-```
-
-预览和最终导入各执行一次，成功后重试会跳过。最终导入在同一个事务里把预览业务表和任务日志移到 `tts_legacy_preview`，再从一致的旧库快照重建 `tts` 业务表。新版只查询 `tts`，因此旧服务在预览后删掉的记录只留在归档里。预览期间在新版做的业务修改也随预览表归档，正式切换后的任务日志从空表开始。旧 `public` 表保留原样；导入失败时，有效表、归档和完成标记一起回滚。
-
-可用独立的临时 PostgreSQL 实例验证迁移、旧库导入和上游同步流程。`TTS_TEST_PG_BIN` 指向 PostgreSQL 服务端的 `bin` 目录，测试会在本机临时目录初始化集群、通过 Unix socket 运行，并在结束后清理：
+可使用独立 PostgreSQL 实例验证数据库迁移和上游同步流程。`TTS_TEST_PG_BIN` 指向 PostgreSQL 服务端的 `bin` 目录，测试会在本机临时目录初始化集群、通过 Unix socket 运行，并在结束后清理：
 
 ```sh
 TTS_TEST_PG_BIN=/path/to/postgresql/bin npm test

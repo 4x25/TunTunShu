@@ -11,11 +11,11 @@ export async function loadModelTarget(id: string) {
   }[]>`
     select u.name as "upstreamName", u.endpoint_type as "endpointType",
            k.key as "apiKey", s.origin, m.name as "mappedModel"
-    from tts.upstream_models u
-    join tts.api_keys k on k.id = u.api_key_id
-    join tts.accounts a on a.id = k.account_id
-    join tts.sites s on s.id = a.site_id
-    left join tts.models m on m.id = u.model_id
+    from public.upstream_models u
+    join public.api_keys k on k.id = u.api_key_id
+    join public.accounts a on a.id = k.account_id
+    join public.sites s on s.id = a.site_id
+    left join public.models m on m.id = u.model_id
     where u.id = ${id}
   `;
   return target;

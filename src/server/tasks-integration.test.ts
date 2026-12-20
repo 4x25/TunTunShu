@@ -21,7 +21,7 @@ describe.skipIf(!pgBin)("批量任务与 PostgreSQL", () => {
     await migrate(db());
   });
   beforeEach(async () => {
-    await db()`truncate tts.sites,tts.system_task_logs restart identity cascade`;
+    await db()`truncate public.sites,public.system_task_logs restart identity cascade`;
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -34,8 +34,8 @@ describe.skipIf(!pgBin)("批量任务与 PostgreSQL", () => {
   }
 
   it("75 个站点依次检测、同步账号、签到，按 Key 批量写入去重后的模型", async () => {
-    await db()`insert into tts.sites(origin,name) select 'https://site-'||i||'.example','New' from generate_series(1,75) i`;
-    await db()`insert into tts.accounts(site_id,user_id,name,access_token) select id,'1','Account','test' from tts.sites`;
+    await db()`insert into public.sites(origin,name) select 'https://site-'||i||'.example','New' from generate_series(1,75) i`;
+    await db()`insert into public.accounts(site_id,user_id,name,access_token) select id,'1','Account','test' from public.sites`;
     const keys = [1, 2, 3].map(id => ({ id, name: `Key ${id}`, key: `test-${id}`, status: 1 }));
     const models = ["gpt-test", "claude-test", "gemini-test", 'other,"test"',
       ...Array.from({ length: 96 }, (_, i) => `model-${i}`), "gpt-test"];
@@ -60,10 +60,10 @@ describe.skipIf(!pgBin)("批量任务与 PostgreSQL", () => {
     for (const kind of ["site-check", "account-sync?skipModels=true", "account-checkin"])
       expect(await batch(kind)).toMatchObject({ total: 75, success: 75 });
     expect(checked.size).toBe(75);
-    expect(await db()`select id from tts.upstream_models`).toHaveLength(0);
+    expect(await db()`select id from public.upstream_models`).toHaveLength(0);
     expect(await batch("key-model-sync")).toMatchObject({ total: 225, success: 225 });
-    expect(await db()`select count(*)::int as count from tts.upstream_models`).toEqual([{ count: 22_500 }]);
-    expect(await db()`select name,endpoint_type from tts.upstream_models where api_key_id=1 and name not like 'model-%' order by name`)
+    expect(await db()`select count(*)::int as count from public.upstream_models`).toEqual([{ count: 22_500 }]);
+    expect(await db()`select name,endpoint_type from public.upstream_models where api_key_id=1 and name not like 'model-%' order by name`)
       .toEqual([
         { name: "claude-test", endpoint_type: "claude_messages" },
         { name: "gemini-test", endpoint_type: "gemini_generate" },
@@ -72,14 +72,14 @@ describe.skipIf(!pgBin)("批量任务与 PostgreSQL", () => {
       ]);
     upstream.mockResolvedValueOnce(Response.json({ data: [] }));
     expect((await resources.request("/api-keys/1/sync-models", { method: "POST" })).status).toBe(200);
-    expect(await db()`select count(*)::int as count from tts.upstream_models`).toEqual([{ count: 22_400 }]);
+    expect(await db()`select count(*)::int as count from public.upstream_models`).toEqual([{ count: 22_400 }]);
   }, 30_000);
 
   it("Sub2API 同时续期时在开启事务前排队，其他查询仍能取得连接", async () => {
-    await db()`insert into tts.sites(origin,name,site_type)
+    await db()`insert into public.sites(origin,name,site_type)
       select 'https://site-'||i||'.example','Sub','sub2api' from generate_series(1,6) i`;
-    await db()`insert into tts.accounts(site_id,user_id,name,access_token,refresh_token)
-      select id,'1','Account','test','refresh' from tts.sites`;
+    await db()`insert into public.accounts(site_id,user_id,name,access_token,refresh_token)
+      select id,'1','Account','test','refresh' from public.sites`;
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     const upstream = vi.fn(async () => {
