@@ -46,7 +46,7 @@ import {
   TriangleExclamation,
   Wrench,
 } from "@gravity-ui/icons";
-import { Icon } from "@iconify/react";
+import { Claude, Codex, Gemini, NewAPI, OpenAI, Sub2API } from "@lobehub/icons";
 import { useDebounceFn, useLatest } from "ahooks";
 import { useLocation, useNavigationType, useOutletContext, useSearchParams } from "react-router";
 import { scriptUrl, scriptVersion, upstreamLoginFragment } from "../../../shared/script";
@@ -59,7 +59,6 @@ import { ResourceConnections } from "./ResourceConnections";
 import { useResourceLocate, type ResourcePath } from "./locate";
 import { batchLabels, useBatchTask, type BatchKind } from "./useBatchTask";
 import { diagnosticLabels, useModelDiagnostic } from "./useModelDiagnostic";
-import brandIcons from "./endpoint-icons.json";
 import { usePage, type Row, type UpstreamListCache } from "./usePage";
 
 const columns = [
@@ -132,6 +131,10 @@ const authErrors: Record<string, string> = {
   token_invalid: "访问令牌无效",
   network: "上游连接超时",
 };
+const siteIcons = {
+  new_api: NewAPI.Color,
+  sub2api: Sub2API.Color,
+};
 const endpoints = {
   openai_chat: "OpenAI Chat",
   openai_responses: "OpenAI Responses",
@@ -139,18 +142,18 @@ const endpoints = {
   gemini_generate: "Gemini Generate",
 };
 const endpointTypes = Object.keys(endpoints) as Array<keyof typeof endpoints>;
+const endpointIcons = {
+  openai_chat: OpenAI,
+  openai_responses: Codex.Color,
+  claude_messages: Claude.Color,
+  gemini_generate: Gemini.Color,
+};
 const modelDiagnostics = [
   { kind: "fingerprint", Icon: Fingerprint },
   { kind: "chat", Icon: Comment },
   { kind: "vision", Icon: Picture },
   { kind: "tool", Icon: Wrench },
 ] as const;
-const endpointIcons = {
-  openai_chat: brandIcons.openai,
-  openai_responses: brandIcons.codex,
-  claude_messages: brandIcons.claude,
-  gemini_generate: brandIcons.googlegemini,
-};
 const send = <T,>(path: string, body?: unknown, method = "POST") =>
   api<T>(path, {
     method,
@@ -158,6 +161,11 @@ const send = <T,>(path: string, body?: unknown, method = "POST") =>
   });
 const message = (cause: unknown) =>
   cause instanceof Error ? cause.message : "操作失败";
+
+function EndpointIcon({ type }: { type: keyof typeof endpoints }) {
+  const Icon = endpointIcons[type];
+  return <Icon size={16} aria-hidden="true" />;
+}
 
 function LocateButton({ row, path }: { row: Row; path: ResourcePath }) {
   const { locate, pending } = useResourceLocate();
@@ -662,6 +670,8 @@ function ResourceColumn({
                 ? row.quota_per_unit
                 : 500000;
             const CheckinIcon = checkinIcons[checkin];
+            const siteType = isSite ? row.site_type : undefined;
+            const SiteIcon = siteType && siteIcons[siteType];
             const endpoint =
               endpointTypes.find((type) => type === row.endpoint_type) ??
               "openai_chat";
@@ -691,9 +701,15 @@ function ResourceColumn({
                     <button
                       type="button"
                       aria-pressed={row.id === selected}
+                      aria-description={siteType && siteLabels[siteType]}
                       onClick={() => pick(row.id)}
-                      className="min-w-0 flex-1 cursor-pointer break-all text-left text-sm font-medium after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent"
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 break-all text-left text-sm font-medium after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent"
                     >
+                      {SiteIcon && (
+                        <span className="relative z-10 grid size-6 shrink-0 place-items-center">
+                          <SiteIcon size={16} aria-hidden="true" />
+                        </span>
+                      )}
                       {row.name}
                     </button>
                   ) : (
@@ -750,18 +766,13 @@ function ResourceColumn({
                             <TouchAwareTooltip>
                               <Button
                                 size="sm"
-                              variant="ghost"
-                              slot={null}
-                              isIconOnly
+                                variant="ghost"
+                                slot={null}
+                                isIconOnly
                                 isDisabled={pending("切换端点")}
                                 aria-label={`切换协议：${endpoints[endpoint]}`}
                               >
-                                <Icon
-                                  icon={endpointIcons[endpoint]}
-                                  width={16}
-                                  height={16}
-                                  aria-hidden="true"
-                                />
+                                <EndpointIcon type={endpoint} />
                               </Button>
                               <Tooltip.Content>
                                 {endpoints[endpoint]}
@@ -793,12 +804,7 @@ function ResourceColumn({
                                     id={id}
                                     textValue={endpoints[id]}
                                   >
-                                    <Icon
-                                      icon={endpointIcons[id]}
-                                      width={16}
-                                      height={16}
-                                      aria-hidden="true"
-                                    />
+                                    <EndpointIcon type={id} />
                                     {endpoints[id]}
                                     <Dropdown.ItemIndicator />
                                   </Dropdown.Item>
@@ -854,7 +860,7 @@ function ResourceColumn({
                 {!isModel && (
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex-1 text-xs text-muted [overflow-wrap:anywhere]">
-                      {isSite && <p>{row.site_type && `${siteLabels[row.site_type]} · `}{row.origin}</p>}
+                      {isSite && <p>{row.origin}</p>}
                       {isAccount && (
                         <>
                           <p>

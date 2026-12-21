@@ -253,6 +253,25 @@ it("adds a locate button only to the lower three columns", async () => {
   expect(resource("accounts", "20").querySelector("[data-locate]")).not.toBeNull();
 });
 
+it.each([
+  ["new_api", "New API"],
+  ["sub2api", "Sub2API"],
+] as const)("shows the %s icon in the selectable site title and only the origin below", async (type, label) => {
+  const origin = "https://site.example";
+  lists.sites[0] = { ...lists.sites[0], site_type: type, origin };
+  await render();
+  const site = resource("sites", siteId);
+  const title = site.querySelector("button[aria-pressed]")!;
+  const icon = title.querySelector("svg")!;
+  expect(icon.querySelector("title")?.textContent).toBe(label);
+  expect(title.getAttribute("aria-description")).toBe(label);
+  expect(site.querySelector("p")?.textContent).toBe(origin);
+  await act(async () => {
+    icon.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+  expect(router.state.location.search).toBe(`?site=${siteId}`);
+});
+
 it("centers only ancestors and preserves the current list and horizontal scroll positions", async () => {
   positions.set(`sites/${siteId}`, 200);
   positions.set("accounts/20", 700);
