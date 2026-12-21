@@ -227,11 +227,10 @@ async function modelSync(keyId: string) {
       key: string;
       origin: string;
       upstream_status: number | null;
-      site_type: SiteType;
       site_id: string;
       account_id: string;
     }[]
-  >`select k.key,s.origin,s.site_type,k.upstream_status,a.site_id,k.account_id from public.api_keys k join public.accounts a on a.id=k.account_id join public.sites s on s.id=a.site_id where k.id=${keyId}`;
+  >`select k.key,s.origin,k.upstream_status,a.site_id,k.account_id from public.api_keys k join public.accounts a on a.id=k.account_id join public.sites s on s.id=a.site_id where k.id=${keyId}`;
   if (!key) throw new Missing("Key 不存在");
   if (key.upstream_status !== 1) throw new Error("只能拉取已启用 Key 的模型");
   const result = await (async () => {
@@ -279,10 +278,7 @@ async function modelSync(keyId: string) {
       from unnest(${modelNames}::text[],${modelNames.map(defaultEndpointType)}::text[]) as incoming(name,endpoint_type)
       on conflict(api_key_id,name) do update set status=excluded.status
       where existing.status <> excluded.status`;
-    if (key.site_type === "sub2api")
-      await tx`update public.upstream_models set status='unavailable' where api_key_id=${keyId} and not(name=any(${modelNames}::text[]))`;
-    else
-      await tx`delete from public.upstream_models where api_key_id=${keyId} and not(name=any(${modelNames}::text[]))`;
+    await tx`delete from public.upstream_models where api_key_id=${keyId} and not(name=any(${modelNames}::text[]))`;
     await tx`update public.api_keys set status='healthy' where id=${keyId}`;
     await tx`insert into public.system_task_logs(task_type,status,site_id,account_id,api_key_id,message)
       values ('api_key_model_sync','success',${key.site_id},${key.account_id},${keyId},${`models=${modelNames.length}`})`;

@@ -40,6 +40,8 @@ npm start
 | 3 | `/api/tasks/account-checkin` | 签到；Sub2API 和当天已签到的 New API 账号计入 `skipped` | `ACCOUNT_CHECKIN_CONCURRENCY=32` |
 | 4 | `/api/tasks/key-model-sync` | 拉取已启用 Key 的模型，每个 Key 用一条 SQL 批量写入模型 | `KEY_MODEL_SYNC_CONCURRENCY=8` |
 
+New API 和 Sub2API 都按 Key 同步模型。拉取成功后，系统保留同名模型的映射、端点和启停设置，删除本次列表中缺失的上游模型。成功返回 `{"data":[]}` 时，系统会清空该 Key 下的上游模型。请求失败或响应格式错误时保留原列表。
+
 同一站点的任务按入队顺序执行，不同站点可并发。四类批量任务与单项检测、签到、拉取共用每进程的总上限 `TASK_CONCURRENCY=32`。上表按批量任务类型进一步限制站点数。例如，32 个 New API 站点同时检测时，每站并行获取状态和性能数据，最多可同时发出 64 个 HTTP 请求。账号检测附带的新 Key 模型拉取计入账号检测任务。
 
 `DATABASE_POOL_SIZE` 控制每个进程的 PostgreSQL 连接数上限，默认 10。Sub2API 令牌轮换在开启事务前排队，同时最多使用连接池的一半（向下取整，至少 1 个）。这些环境变量均可选，取正整数，修改后重启服务生效。部署多个进程时，请按数据库总连接配额分配每个进程的上限。

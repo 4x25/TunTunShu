@@ -189,26 +189,37 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
       .toContainEqual({ upstream_token_id: "21", key: "concurrent-key" });
   });
 
-  it("retains Sub2API model mapping and local preferences while models temporarily disappear", async () => {
+  it("deletes missing Sub2API models and keeps local settings for the remaining models", async () => {
     await enroll();
-    let visible = true;
-    const upstream = fetch.getMockImplementation()!;
-    fetch.mockImplementation(async (url, options) => {
-      if (new URL(String(url)).pathname === "/v1/models")
-        return Response.json({ data: visible ? [{ id: "example-model" }] : [] });
-      return upstream(url, options);
-    });
-    await db()`insert into public.models(name) values ('mapped') on conflict do nothing`;
-    await db()`update public.upstream_models set model_id=(select id from public.models where name='mapped'),
-      endpoint_type='claude_messages',enabled=false where name='example-model'`;
-    visible = false;
+    fetch.mockResolvedValueOnce(Response.json({ data: [{ id: "example-model" }, { id: "removed-model" }] }));
+    expect(await api("/api-keys/1/sync-models", "POST")).toMatchObject({ count: 2 });
+    const [mapped] = await db()`insert into public.models(name) values ('mapped') returning id`;
+    await db()`update public.upstream_models set model_id=${mapped.id},endpoint_type='claude_messages',enabled=false`;
+
     expect(await batch("key-model-sync")).toMatchObject({ success: 1 });
-    expect(await db()`select u.name,u.model_id,u.endpoint_type,u.enabled,u.status from public.upstream_models u`)
-      .toEqual([{ name: "example-model", model_id: "1", endpoint_type: "claude_messages", enabled: false, status: "unavailable" }]);
-    visible = true;
-    expect(await batch("key-model-sync")).toMatchObject({ success: 1 });
-    expect(await db()`select u.name,u.model_id,u.endpoint_type,u.enabled,u.status from public.upstream_models u`)
-      .toEqual([{ name: "example-model", model_id: "1", endpoint_type: "claude_messages", enabled: false, status: "healthy" }]);
+    expect(await db()`select name,model_id,endpoint_type,enabled,status from public.upstream_models`)
+      .toEqual([{ name: "example-model", model_id: mapped.id, endpoint_type: "claude_messages", enabled: false, status: "healthy" }]);
+  });
+
+  it("clears only the synced Sub2API Key's models on a valid empty list", async () => {
+    await enroll();
+    await db()`insert into public.api_keys(account_id,name,key,upstream_status) values (1,'Other','other-key',1)`;
+    await db()`insert into public.upstream_models(api_key_id,name) values (2,'example-model')`;
+
+    fetch.mockResolvedValueOnce(Response.json({ data: [] }));
+    expect(await api("/api-keys/1/sync-models", "POST")).toMatchObject({ count: 0, models: [] });
+    expect(await db()`select api_key_id,name from public.upstream_models`)
+      .toEqual([{ api_key_id: "2", name: "example-model" }]);
+  });
+
+  it("preserves Sub2API models when the upstream request fails or the list is invalid", async () => {
+    await enroll();
+    for (const response of [Response.json({ data: [] }, { status: 503 }), Response.json({ data: [{}] })]) {
+      fetch.mockResolvedValueOnce(response);
+      await api("/api-keys/1/sync-models", "POST", undefined, 502);
+      expect(await db()`select name,status from public.upstream_models`)
+        .toEqual([{ name: "example-model", status: "healthy" }]);
+    }
   });
 
   it("serves a valid Sub2API access token even inside the scheduled renewal window", async () => {
