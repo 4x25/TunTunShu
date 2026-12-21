@@ -7,7 +7,6 @@ import { originInput } from "./newapi.ts";
 import type { EndpointType, TestKind, TestResult, TestToolCall } from "../shared/model-diagnostics.ts";
 import type { ModelTarget } from "./model-target.ts";
 import { TEST_IMAGES, type TestImage } from "./model-test-images.ts";
-import { redactSecret } from "./fingerprint/sample.ts";
 
 // ── 小工具 ────────────────────────────────────────────────────────────
 function pick<T>(arr: readonly T[]): T {
@@ -327,6 +326,16 @@ export async function resolveUpstreamTimeoutMs(): Promise<number> {
   const n = Number(rows[0]?.value ?? 60);
   const sec = Number.isFinite(n) && n > 0 ? Math.min(n, 600) : 60;
   return Math.max(sec, 15) * 1000;
+}
+
+/** 诊断回复和错误可能包含原始密钥或 URL 编码后的密钥。 */
+export function redactSecret(value: string, secret: string): string {
+  if (!secret) return value;
+  const encoded = encodeURIComponent(secret);
+  return value
+    .replaceAll(secret, "[REDACTED]")
+    .replaceAll(encoded, "[REDACTED]")
+    .replaceAll(encoded.replace(/%20/g, "+"), "[REDACTED]");
 }
 
 export function describeError(

@@ -77,13 +77,17 @@ function SampleTimings({ sample }: { sample?: FingerprintSampleTiming }) {
 }
 
 function FingerprintLoading({ samples }: { samples: ReturnType<typeof useModelDiagnostic>["samples"] }) {
+  const received = Object.values(samples);
+  const status = received.length === 0
+    ? "正在加载指纹参考库…"
+    : received.filter((sample) => sample?.done).length === fingerprintSampleCount
+      ? "正在分析指纹…"
+      : "正在采集指纹样本…";
   return (
     <section aria-label="指纹采样进度" className="grid gap-4">
       <div role="status" className="flex items-center gap-2 text-sm text-muted">
         <Spinner size="sm" />
-        {Object.values(samples).filter((sample) => sample?.done).length === fingerprintSampleCount
-          ? "正在分析指纹…"
-          : "正在采集指纹样本…"}
+        {status}
       </div>
       {Array.from({ length: fingerprintSampleCount }, (_, index) => {
         const sample = samples[index];
@@ -94,7 +98,7 @@ function FingerprintLoading({ samples }: { samples: ReturnType<typeof useModelDi
             <div className="flex items-center justify-between gap-2 text-sm">
               <span className="font-medium">{name}</span>
               <span className="text-xs text-muted tabular-nums">
-                {sample?.done && (sample.accepted ? "已采用 · " : "未采用 · ")}
+                {sample?.done && "采样结束 · "}
                 {sample ? `${count} / ${sample.expectedCount} 个数字` : "等待采样"}
               </span>
             </div>
@@ -102,7 +106,7 @@ function FingerprintLoading({ samples }: { samples: ReturnType<typeof useModelDi
               aria-label={`${name}采样进度`}
               className="w-full"
               size="sm"
-              color={sample?.done ? sample.accepted ? "success" : "warning" : "accent"}
+              color="accent"
               isIndeterminate={!sample}
               value={count}
               maxValue={sample?.expectedCount ?? 100}
@@ -195,7 +199,7 @@ function FingerprintDetails({ result, endpoint }: { result: FingerprintResult; e
                 <summary className="cursor-pointer text-muted">采样详情</summary>
                 <p className="my-1 text-muted">
                   已解析 {sample.parsedNumbers} · 至少需要 {sample.minimumNumbers} · 越界 {sample.rawOutOfRangeCount}
-                  {sample.anomalous && " · 序列异常"}{sample.capped && " · 已达到采样上限"}
+                  {sample.capped && " · 已达到采样上限"}
                 </p>
                 <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all">{sample.text || "（空）"}</pre>
               </details>

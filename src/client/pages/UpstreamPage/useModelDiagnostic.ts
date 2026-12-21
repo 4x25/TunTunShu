@@ -31,13 +31,14 @@ async function streamFingerprint(
   });
   if (!response.body || !response.headers.get("Content-Type")?.startsWith(fingerprintStreamType))
     throw new Error("服务未返回指纹进度流");
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
   let pending = "";
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) throw new Error("进度流已中断，未收到指纹结果");
-      const lines = (pending + value).split("\n");
+      const lines = (pending + decoder.decode(value, { stream: true })).split("\n");
       pending = lines.pop() ?? "";
       for (const line of lines) {
         if (!line) continue;

@@ -18,6 +18,8 @@ npm start
 
 开发用 Vite，生产用 Node.js 加载 `dist/server/index.mjs`。构建输出 `dist/client`、`dist/server` 和 `dist/userscript`；部署时一起上传，并通过运行环境注入配置。管理页在 `/#/upstream`，登录页在 `/#/login`。
 
+如果 npm 镜像尚未同步 `lmfpd-sdk` 的所需版本，可使用 `npm install --registry=https://registry.npmjs.org` 安装依赖。
+
 ## 上游录入
 
 新建或编辑站点时，填写 Origin 后点击「自动识别」可同时获取站点类型和名称。迁移版本 4 将已有站点归为 New API。切换站点类型前需要先处理已关联的账号。
@@ -28,6 +30,14 @@ npm start
 从后台安装「囤囤鼠脚本」后刷新控制台。脚本请求和自动更新会沿用安装时浏览器地址栏中的协议、域名和端口。若原先装过 2.1.2，升级时在扩展里切换到新版脚本，确保同一页面只有一个脚本实例。
 
 在 Sub2API 页面点击「快捷录入」，脚本会读取当前登录态，确认上游 API Key 列表完整且为空时按可用分组创建默认 Key，再保存站点和账号。囤囤鼠立即返回账号 ID，并在后台同步账号资料、Key 和模型；录入过程留在当前 Sub2API 页面。重复录入同一用户会先确认，再更新保存的 Refresh Token。
+
+## 模型指纹验证
+
+点击上游模型的「指纹验证」后，服务端使用 [Dubias 官方 SDK](https://lm.ikale.io/docs/sdk) 生成三条挑战，按所选协议并发请求当前上游模型，再由 SDK 在本地评分。采样会消耗上游额度。结果展示参考库的日期、模型数和前十名候选。置信度仅在库内比较，库外模型也可能与某个候选高度相似。
+
+首次验证时，SDK 从 `https://lm.ikale.io/data/` 或备用源 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/` 下载约 7.5 MB 的参考数据。Linux 默认缓存文件为 `~/.cache/lmfpd/data.bin`。容器部署可将 `XDG_CACHE_HOME` 指向可写的持久化目录，SDK 会使用其中的 `lmfpd/data.bin`。
+
+距上次检查满 24 小时后，下一次验证使用已有缓存，同时在后台检查更新。下载成功后，后续验证自动加载新库；检查失败时继续使用已有缓存。首次加载失败时，页面会提示重试，采样请求会等参考库可用后再发送。自动化测试通过开发依赖 `lmfpd-data` 在本地模拟下载。
 
 ## 每小时批量任务
 

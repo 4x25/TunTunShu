@@ -39,7 +39,6 @@ export interface FingerprintSampleProgress extends FingerprintSampleTiming {
   expectedCount: number;
   parsedNumbers: number;
   done: boolean;
-  accepted?: boolean;
 }
 
 export interface FingerprintSampleResult extends FingerprintSampleTiming {
@@ -50,7 +49,6 @@ export interface FingerprintSampleResult extends FingerprintSampleTiming {
   minimumNumbers: number;
   accepted: boolean;
   rawOutOfRangeCount: number;
-  anomalous: boolean;
   capped: boolean;
   text: string;
   error?: string;
@@ -92,7 +90,8 @@ export interface FingerprintResult {
   } | null;
   evidence: { label: string; reason: string };
   bankBuiltAt: string;
-  bankModelCount: number;
+  /** SDK 只在生成完整候选列表时提供参考库规模。 */
+  bankModelCount: number | null;
   latencyMs: number;
   error?: string;
 }

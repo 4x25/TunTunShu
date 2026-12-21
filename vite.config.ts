@@ -1,4 +1,3 @@
-import { cp } from "node:fs/promises";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import devServer from "@hono/vite-dev-server";
 import babel from "@rolldown/plugin-babel";
@@ -10,17 +9,12 @@ export default defineConfig(({ mode }) => {
   if (mode === "userscript") return { build: userscriptConfig() };
   if (mode === "server") {
     return {
-      plugins: [{
-        name: "fingerprint-data",
-        async writeBundle({ dir }) {
-          await cp("data/fingerprint", `${dir}/fingerprint-data`, { recursive: true });
-        },
-      }],
       ssr: { noExternal: true },
       build: {
         ssr: "src/server/index.ts",
         outDir: "dist/server",
         copyPublicDir: false,
+        license: { fileName: "licenses.md" },
         rolldownOptions: {
           output: {
             entryFileNames: "index.mjs",
