@@ -31,7 +31,6 @@ export function userscriptRoute(loadScript: () => Promise<string>) {
       `// @downloadURL  ${url}`,
       "// @inject-into  page",
       "// @run-at       document-start",
-      "// @noframes",
       "// ==/UserScript==",
     ].join("\n");
     const script = await loadScript();

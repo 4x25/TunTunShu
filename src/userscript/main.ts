@@ -3,10 +3,11 @@ import { TTS_UPSTREAM_UI as capsule } from "./capsule.ts";
 import { detectUpstream, runQuickEntry } from "./quick-entry.ts";
 import { config } from "./config.ts";
 
-const handlingLogin = installUpstreamLogin(capsule);
+const topFrame = window.top === window;
+const handlingLogin = installUpstreamLogin(topFrame ? capsule : null);
 
 async function mount() {
-  if (handlingLogin || capsule.engaged() || location.origin === config.baseUrl) return;
+  if (!topFrame || handlingLogin || capsule.engaged() || location.origin === config.baseUrl) return;
   const site = await detectUpstream();
   if (site && document.body && !capsule.engaged()) {
     capsule.idleClick(() => void runQuickEntry(site));

@@ -10,7 +10,7 @@
 - **签到和任务**：直连签到；遇到人机验证先回查签到是否开放，再引导手动完成。任务在进程内按站点串行，单项和批量操作共享 32 个站点的总并发上限；批量站点检测、账号检测、签到、模型拉取的默认上限分别为 32、16、32、8。`src/server/concurrency.ts` 从环境变量读取上限和数据库连接池大小（默认 10），Sub2API 令牌轮换在事务前限流。模型按 Key 批量 UPSERT，保留已有映射、端点和启停状态。前端轮询进度，历史状态日志保存在 `public.system_task_logs`。
 - **上游管理**：`src/client/pages/UpstreamPage` 的四个列表由 URL 决定搜索和选中状态。面板始终横向排列，按屏幕宽度展示一列、两列或四列，横滑停下时吸附到面板边缘。站点、账号、API Key 可整行点选，行内操作独立触发；选中变化只重载查询条件受影响的下级列表。数据库 ID 以字符串传给客户端，避免 JavaScript 数字精度问题。
 - **图标**：优先从 `@gravity-ui/icons` 引入，缺少合适图标时使用 `@iconify/react`。禁止手写 SVG；两者都没有合适图标时，及时告知用户，由用户寻找合适的图标库。
-- **油猴脚本**：`src/userscript/` 由 `tsconfig.userscript.json` 严格类型检查，Vite 将 `main.ts` 和业务模块打成单文件 IIFE。服务端生成安装元数据和实例配置。新版 PAT 读取上游可授予的权限目录并全选；保留旧版 token 流程。以 `src/shared/script.ts` 为脚本版本的唯一来源。鉴权和免登测试使用合成响应，不调用真实上游。
+- **油猴脚本**：`src/userscript/` 由 `tsconfig.userscript.json` 严格类型检查，Vite 将 `main.ts` 和业务模块打成单文件 IIFE。服务端生成安装元数据和实例配置。脚本覆盖顶层页面与同源 iframe 内嵌页，沿用当前标签页的免登与存储隔离状态；快捷录入胶囊只在顶层页面显示。新版 PAT 读取上游可授予的权限目录并全选；保留旧版 token 流程。以 `src/shared/script.ts` 为脚本版本的唯一来源。鉴权和免登测试使用合成响应，不调用真实上游。
 - **校验**：提交前运行 `npm run typecheck`、`npm run lint`、`npm test`、`npm run build`；测试上游写操作时使用模拟响应或经授权的独立实例。
 
 <!-- hono-cli:start -->

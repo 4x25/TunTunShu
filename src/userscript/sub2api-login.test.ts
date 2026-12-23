@@ -115,6 +115,23 @@ it("isolates two same-origin Sub2API tabs across reloads, profile changes and lo
   expect(localStorage.getItem("theme")).toBe("light");
 });
 
+it("keeps the tab's Sub2API token visible to same-origin embedded frames", () => {
+  const shared = localStorage;
+  shared.setItem("auth_token", "other-tab-access");
+  const tab = new Storage();
+  tab.setItem("tts-upstream-login", JSON.stringify({
+    siteType: "sub2api", origin: location.origin,
+  }));
+  tab.setItem("auth_token", "selected-tab-access");
+  vi.stubGlobal("localStorage", shared);
+  vi.stubGlobal("sessionStorage", tab);
+
+  expect(installUpstreamLogin(null)).toBe(true);
+  expect(localStorage).toBe(tab);
+  expect(localStorage.getItem("auth_token")).toBe("selected-tab-access");
+  expect(shared.getItem("auth_token")).toBe("other-tab-access");
+});
+
 it("stops the page if the browser refuses tab isolation", async () => {
   const replace = openLogin(credentials, async () => Response.json({ code: 0, data: { id: 7 } }));
   await vi.waitFor(() => expect(replace).toHaveBeenCalledOnce());

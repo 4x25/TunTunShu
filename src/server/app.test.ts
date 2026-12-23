@@ -90,7 +90,9 @@ test("首页、跳转和油猴脚本由主应用处理", async () => {
   expect((await server.request("/tuntunshu.user.js")).status).toBe(403);
   const script = await server.request("/tuntunshu.user.js?key=test-admin");
   expect(script.status).toBe(200);
-  expect(await script.text()).toContain("synthetic-userscript");
+  const scriptText = await script.text();
+  expect(scriptText).toContain("synthetic-userscript");
+  expect(scriptText).not.toMatch(/^\/\/ @noframes\s*$/m);
   expect((await server.request("/unrelated/path")).status).toBe(404);
   expect(upstreamFetch).not.toHaveBeenCalled();
 });
