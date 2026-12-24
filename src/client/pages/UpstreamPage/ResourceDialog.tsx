@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import {
   Button,
   Checkbox,
-  Disclosure,
+  Accordion,
   Form,
   Input,
   InputGroup,
@@ -373,30 +373,32 @@ export function ResourceDialog({
                       <Label>备注</Label>
                       <Input variant="secondary" />
                     </TextField>
-                    <Disclosure className="min-w-0 rounded-2xl border border-border">
-                      <Disclosure.Heading level={3}>
-                        <Button type="button" slot="trigger" variant="ghost" aria-label="高级设置"
-                          className="group w-full justify-start rounded-2xl px-3 font-medium">
-                          高级设置
-                          <span className="ml-auto text-xs font-normal group-aria-expanded:invisible">
-                            {headerValidation?.error ? (
-                              <span className="text-danger">请求头配置有误</span>
-                            ) : requestHeadersEnabled ? (
-                              <span className="text-accent">请求头覆盖已启用</span>
-                            ) : hasHeaders && <span className="text-muted">请求头覆盖已关闭</span>}
-                          </span>
-                          <Disclosure.Indicator className="ms-0 text-muted" />
-                        </Button>
-                      </Disclosure.Heading>
-                      <Disclosure.Content>
-                        <Disclosure.Body className="px-1 pb-1">
-                          {headerDraft !== undefined && headerValidation && (
-                            <RequestHeaderEditor draft={headerDraft} validation={headerValidation} disabled={busy}
-                              enabled={requestHeadersEnabled} onEnabledChange={setRequestHeadersEnabled} onChange={setHeaderDraft} />
-                          )}
-                        </Disclosure.Body>
-                      </Disclosure.Content>
-                    </Disclosure>
+                    <Accordion hideSeparator className="min-w-0 overflow-hidden rounded-2xl border border-border">
+                      <Accordion.Item id="advanced-settings">
+                        <Accordion.Heading>
+                          <Accordion.Trigger aria-label="高级设置"
+                            className="group w-full justify-start rounded-2xl px-3 font-medium">
+                            高级设置
+                            <span className="ml-auto text-xs font-normal group-aria-expanded:invisible">
+                              {headerValidation?.error ? (
+                                <span className="text-danger">请求头配置有误</span>
+                              ) : requestHeadersEnabled ? (
+                                <span className="text-accent">请求头覆盖已启用</span>
+                              ) : hasHeaders && <span className="text-muted">请求头覆盖已关闭</span>}
+                            </span>
+                            <Accordion.Indicator className="ms-0 text-muted" />
+                          </Accordion.Trigger>
+                        </Accordion.Heading>
+                        <Accordion.Panel>
+                          <Accordion.Body className="px-1 pb-1">
+                            {headerDraft !== undefined && headerValidation && (
+                              <RequestHeaderEditor draft={headerDraft} validation={headerValidation} disabled={busy}
+                                enabled={requestHeadersEnabled} onEnabledChange={setRequestHeadersEnabled} onChange={setHeaderDraft} />
+                            )}
+                          </Accordion.Body>
+                        </Accordion.Panel>
+                      </Accordion.Item>
+                    </Accordion>
                     {headerDraft === undefined && !error && <p role="status">正在加载请求头…</p>}
                   </>
                 )}
