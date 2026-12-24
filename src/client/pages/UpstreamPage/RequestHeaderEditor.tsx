@@ -55,7 +55,6 @@ export function RequestHeaderEditor({ draft, validation, disabled, enabled, onEn
           </Switch>
         </div>
       </div>
-      {enabled && <p className="text-xs text-muted">对发往此站点的请求生效，同名请求头会覆盖自动生成的值，包括鉴权信息。</p>}
       {enabled && overridesAuth && (
         <p className="text-xs text-warning">固定 Authorization 会替代各账号和 Key 的鉴权头。录入账号时若无法核对令牌归属，请先关闭请求头覆盖。</p>
       )}
