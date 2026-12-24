@@ -72,7 +72,6 @@ export function RequestHeaderEditor({ draft, validation, disabled, enabled, onEn
         </>
       ) : (
         <>
-          {!draft.length && <p className="py-1 text-sm">暂无覆盖请求头</p>}
           {draft.map((row, index) => {
             const invalid = !headers && validation.index === index ? validation.field : undefined;
             const update = (change: { name?: string; value?: string }) => {

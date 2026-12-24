@@ -54,6 +54,7 @@ it("creates a site directly from JSON and locks the draft while saving", async (
     await click("高级设置");
     expect(button("高级设置").getAttribute("aria-expanded")).toBe("true");
     expect(headerSwitch().checked).toBe(false);
+    expect(document.querySelector('form p[class*="py-1"]')).toBeNull();
     await toggleHeaders();
     await click("JSON");
     expect(json().value).toBe("{}");
