@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { createLimiter, limits } from "./concurrency.ts";
 import { database } from "./db/client.ts";
-import { UpstreamError, type AccountAuth } from "./newapi.ts";
+import type { RequestHeaders } from "../shared/request-headers.ts";
+import { activeRequestHeaders } from "./request-headers.ts";
+import { requireTokenIdentity, UpstreamError, type AccountAuth } from "./newapi.ts";
 import * as sub from "./sub2api.ts";
 
 export type AccountSession = AccountAuth & {
@@ -25,22 +27,26 @@ export async function enrollSub(
 ) {
   const db = database();
   const fingerprint = createHash("sha256").update(`${origin}\0${refreshToken}`).digest("hex");
-  const pair = await withRotationSlot(() => db.begin(async tx => {
-    const [site] = await tx`select id from public.sites where id=${siteId} and origin=${origin}
+  const { pair, requestHeaders } = await withRotationSlot(() => db.begin(async tx => {
+    const [site] = await tx<{ request_headers: RequestHeaders }[]>`select ${activeRequestHeaders(tx)} as request_headers
+      from public.sites s where id=${siteId} and origin=${origin}
       and site_type='sub2api' for update`;
     if (!site) throw new UpstreamError(409, "site_changed", "站点已变更，请重新选择后提交");
+    // Check before consuming the single-use refresh token.
+    requireTokenIdentity(site);
+    const requestHeaders = site.request_headers;
     await tx`delete from public.sub2api_enrollments where created_at < now()-interval '15 minutes'`;
     const [pending] = await tx<Awaited<ReturnType<typeof sub.rotate>>[]>`select access_token,refresh_token,
       token_refreshed_at,access_token_expires_at from public.sub2api_enrollments
       where site_id=${siteId} and fingerprint=${fingerprint}`;
-    if (pending && pending.access_token_expires_at.getTime() > Date.now()) return pending;
-    const tokens = await sub.rotate(origin, pending?.refresh_token ?? refreshToken);
+    if (pending && pending.access_token_expires_at.getTime() > Date.now()) return { pair: pending, requestHeaders };
+    const tokens = await sub.rotate(origin, pending?.refresh_token ?? refreshToken, requestHeaders);
     await tx`insert into public.sub2api_enrollments ${tx({ site_id: siteId, fingerprint, ...tokens })}
       on conflict(site_id,fingerprint) do update set ${tx(tokens)}`;
-    return tokens;
+    return { pair: tokens, requestHeaders };
   }));
   // Retrying a failed identity lookup reuses the staged pair, without replacing a working account.
-  const user = await sub.profile(origin, pair.access_token);
+  const user = await sub.profile({ origin, access_token: pair.access_token, request_headers: requestHeaders });
   if (existing && user.id !== existing.user_id)
     throw new UpstreamError(409, "user_mismatch", "令牌所属用户不匹配，请为该用户新增账号");
   return db.begin(async tx => {
@@ -73,7 +79,7 @@ async function renew<T extends AccountSession>(account: T, rejected = false): Pr
   // Finish this transaction before doing any profile, Key or model work.
   const result = await withRotationSlot(() => database().begin(async tx => {
     const [row] = await tx<LockedSession[]>`select a.access_token,a.refresh_token,a.refresh_retry_at,
-      a.auth_error,a.token_refreshed_at,a.access_token_expires_at
+      a.auth_error,a.token_refreshed_at,a.access_token_expires_at,${activeRequestHeaders(tx)} as request_headers
       from public.accounts a join public.sites s on s.id=a.site_id
       where a.id=${account.id} and a.user_id=${account.user_id} and s.origin=${account.origin}
         and s.site_type='sub2api' and a.credential_version=${account.credential_version} for update of a`;
@@ -90,7 +96,7 @@ async function renew<T extends AccountSession>(account: T, rejected = false): Pr
       throw new UpstreamError(503, "unavailable", "上次续期未成功，请稍后再试");
     let pair;
     try {
-      pair = await sub.rotate(account.origin, row.refresh_token);
+      pair = await sub.rotate(account.origin, row.refresh_token, row.request_headers);
     } catch (error) {
       // A lost response may already have consumed the token. Do not retry it on the spot.
       const failure = error instanceof UpstreamError ? error : new UpstreamError(502, "unavailable", "上游续期失败");

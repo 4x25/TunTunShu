@@ -24,6 +24,12 @@ npm start
 
 新建或编辑站点时，填写 Origin 后点击「自动识别」可同时获取站点类型和名称。迁移版本 4 将已有站点归为 New API。切换站点类型前需要先处理已关联的账号。
 
+展开站点表单底部的「高级设置」，可在「请求头覆盖」中逐行编辑或切换到 JSON 模式，例如 `{"User-Agent":"MyClient/1.0","X-Source":"admin"}`。名称按大小写不敏感匹配，值须为字符串。新站点默认关闭覆盖。右侧开关控制是否使用这些请求头。要清空配置，删除全部行或填写 `{}` 后保存。
+
+「自动识别」使用表单中当前启用的请求头。启用并保存后，管理台服务端对该站点的检测、账号与 Key 操作、签到、令牌续期、模型同步和诊断都会使用这些请求头。请求头值在编辑表单中明文显示，变更 Origin 时请核对接收地址。
+
+固定 `Authorization` 会覆盖各账号和 Key 自动生成的同名鉴权头。录入 Sub2API 令牌或通过 New API 令牌自动识别用户时，如果覆盖会导致无法核实令牌归属，可先关闭请求头覆盖再录入。
+
 - **New API**：使用访问令牌，旧版令牌需同时填写用户 ID。
 - **Sub2API**：填写 `refresh_token` 即可保存，用户 ID 和默认名称由上游返回。余额取自账号资料，已用金额取自累计实际费用。安装最新版囤囤鼠脚本后，点击账号的「登录」，管理页通过 URL 的 `#__tts_upstream_login__?` 片段传递 Access Token。脚本随即清除片段，核对用户身份后进入控制台。每个免登标签页使用自己的 `sessionStorage` 读写登录态和站点偏好，可同时打开同一站点的多个账号，刷新后仍保持隔离；同源 iframe 内嵌页沿用当前标签页的登录态，快捷录入胶囊只在顶层页面显示。令牌过期时，先在管理页检测账号，再点击「登录」。
 
@@ -113,6 +119,13 @@ Clef 每次可提交 1–64 道题，选择题有 2–255 个选项，评分题�
 ## 数据库迁移
 
 应用使用 PostgreSQL `public` schema。`npm run db:migrate` 初始化版本化结构，服务启动时也会执行。迁移版本、业务记录、任务日志、索引、序列和时间戳触发器均保存在该 schema。
+
+新建数据库会自动创建站点请求头字段。已有数据库升级时，在启动新版服务前执行一次：
+
+```sql
+ALTER TABLE public.sites ADD COLUMN IF NOT EXISTS request_headers jsonb NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE public.sites ADD COLUMN IF NOT EXISTS request_headers_enabled boolean NOT NULL DEFAULT false;
+```
 
 从迁移版本 3 起，所有业务表和任务日志的 `created_at`、`updated_at` 均由 PostgreSQL 维护。新增记录默认使用当前时间，之后只有记录内容发生变化时才刷新 `updated_at`。升级已有表时，任务日志沿用创建时间，其余缺失时间用迁移时间补齐。
 

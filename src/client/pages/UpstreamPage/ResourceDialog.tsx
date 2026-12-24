@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import {
   Button,
+  Checkbox,
+  Disclosure,
   Form,
   Input,
   InputGroup,
@@ -12,7 +14,10 @@ import {
 } from "@heroui/react";
 import { api } from "../../lib/api";
 import { defaultKeyName, isScopedAccessToken } from "../../../shared/newapi.ts";
-import { siteLabels, siteTypes, type SiteInfo, type SiteType, type KeyGroup } from "../../../shared/upstream";
+import { parseSiteOrigin, siteLabels, siteTypes, type SiteInfo, type SiteType, type KeyGroup } from "../../../shared/upstream";
+import { validateRequestHeaders } from "../../../shared/request-headers";
+import { headerRows, validateDraft, type HeaderDraft } from "./headerDraft";
+import { RequestHeaderEditor } from "./RequestHeaderEditor";
 import type { Row } from "./usePage";
 
 export type Edit = {
@@ -46,6 +51,16 @@ export function ResourceDialog({
   );
   const [accountOrigin, setAccountOrigin] = useState(edit.row?.site_origin);
   const [remark, setRemark] = useState(edit.row?.remark ?? "");
+  const isSite = edit.path === "sites";
+  const [headerDraft, setHeaderDraft] = useState<HeaderDraft | undefined>(isSite && edit.row ? undefined : []);
+  const [requestHeadersEnabled, setRequestHeadersEnabled] = useState(false);
+  const [confirmedOrigin, setConfirmedOrigin] = useState<string>();
+  const headerValidation = isSite && headerDraft !== undefined ? validateDraft(headerDraft) : undefined;
+  const requestHeaders = headerValidation?.headers;
+  const hasHeaders = requestHeaders && Object.keys(requestHeaders).length > 0;
+  const siteOrigin = isSite ? parseSiteOrigin(origin) : undefined;
+  const changedOrigin = edit.row && siteOrigin !== edit.row.origin && requestHeadersEnabled && hasHeaders
+    ? siteOrigin : undefined;
   const [userId, setUserId] = useState(edit.row?.user_id ?? "");
   const [accessToken, setAccessToken] = useState("");
   const [error, setError] = useState("");
@@ -67,10 +82,35 @@ export function ResourceDialog({
     !isScopedAccessToken(accessToken);
 
   useEffect(() => {
+    if (!isSite || !edit.row || !isOpen) return;
+    const controller = new AbortController();
+    void api<{ origin: string; request_headers: unknown; request_headers_enabled: boolean }>(endpoint, { signal: controller.signal })
+      .then(site => {
+        if (controller.signal.aborted) return;
+        if (site.origin !== edit.row?.origin) throw new Error("站点地址已变更，请刷新列表后重试");
+        const { headers } = validateRequestHeaders(site.request_headers);
+        if (!headers || typeof site.request_headers_enabled !== "boolean") throw new Error("站点请求头配置无效，请刷新后重试");
+        setRequestHeadersEnabled(site.request_headers_enabled);
+        setHeaderDraft(headerRows(headers));
+      })
+      .catch(cause => {
+        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "加载站点配置失败");
+      });
+    return () => controller.abort();
+  }, [isSite, edit.row, endpoint, isOpen]);
+
+  function headersPayload() {
+    if (!requestHeaders) throw new Error("请检查站点请求头配置");
+    // A new entry may resolve to an existing site. Only an explicit edit can clear its headers.
+    if (!edit.row && !hasHeaders) return requestHeadersEnabled ? { requestHeadersEnabled } : {};
+    return { requestHeaders, requestHeadersEnabled };
+  }
+
+  useEffect(() => {
     if (!isAccount || !isOpen || edit.row || !edit.siteId) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void api<{ site_type: SiteType; origin: string }>(`/sites/${edit.siteId}`, { signal })
+    void api<{ site_type: SiteType; origin: string }>(`/sites/${edit.siteId}?summary=true`, { signal })
       .then(site => {
         if (signal.aborted) return;
         if (edit.quickEntry && site.site_type !== "sub2api") throw new Error("站点类型已变更");
@@ -107,7 +147,11 @@ export function ResourceDialog({
     return () => controller.abort();
   }, [accountId, edit.row, endpoint, isKey, isOpen, loadGroups]);
 
-  const canSave = !busy && (!isKey || !!selectedGroup) && (!isAccount || !!siteType);
+  const canProbe = !busy && (!isAccount || !!siteType) && (!isSite || (
+    !!siteOrigin && headerDraft !== undefined && (!requestHeadersEnabled || !!requestHeaders) &&
+    (!changedOrigin || confirmedOrigin === changedOrigin)
+  ));
+  const canSave = canProbe && (!isKey || !!selectedGroup) && (!isSite || !!requestHeaders);
 
   async function handle(work: () => Promise<void>) {
     setBusy(true);
@@ -126,7 +170,7 @@ export function ResourceDialog({
     return handle(async () => {
       const body =
         edit.path === "sites"
-          ? { name: name.trim() || null, origin, siteType, remark: remark || null }
+          ? { name: name.trim() || null, origin: siteOrigin, siteType, remark: remark || null, ...headersPayload() }
           : edit.path === "accounts"
             ? {
                 name: name.trim() || null,
@@ -152,6 +196,7 @@ export function ResourceDialog({
   }
 
   function probe() {
+    if (!canProbe) return;
     return handle(async () => {
       const path =
         edit.path === "sites" ? "/sites/probe-name" : `${endpoint}/probe-name`;
@@ -159,7 +204,7 @@ export function ResourceDialog({
         method: "POST",
         body: JSON.stringify(
           edit.path === "sites"
-            ? { origin }
+            ? { origin: siteOrigin, requestHeaders: requestHeadersEnabled ? requestHeaders : undefined }
             : {
                 siteId: edit.siteId,
                 ...(requiresUserId ? { userId: userId.trim() } : {}),
@@ -184,7 +229,7 @@ export function ResourceDialog({
         isKeyboardDismissDisabled={busy}
       >
         <Modal.Container>
-          <Modal.Dialog className="max-w-md">
+          <Modal.Dialog className={isSite ? "max-w-2xl" : "max-w-md"}>
             <Modal.Header>
               <Modal.Heading>
                 {edit.row ? "编辑" : "新建"}
@@ -192,24 +237,38 @@ export function ResourceDialog({
               </Modal.Heading>
             </Modal.Header>
             <Form
+              className={isSite ? "mt-3 flex min-h-0 flex-col gap-4" : undefined}
               onSubmit={(event) => {
                 event.preventDefault();
                 void submit();
               }}
             >
-              <Modal.Body className="grid gap-4">
-                {edit.path === "sites" && (
+              <Modal.Body className="grid grid-cols-1 gap-4">
+                {isSite && (
                   <>
-                    <TextField isRequired isDisabled={busy} value={origin} onChange={setOrigin}>
+                    <TextField isRequired isDisabled={busy} value={origin} onChange={value => {
+                      setOrigin(value);
+                      setConfirmedOrigin(undefined);
+                    }}>
                       <Label>Origin</Label>
                       <InputGroup variant="secondary">
                         <InputGroup.Input className="min-w-0" type="url" placeholder="https://example.com" />
                         <InputGroup.Suffix className="shrink-0 px-1">
-                          <Button type="button" size="sm" variant="ghost" isDisabled={!origin.trim() || busy}
+                          <Button type="button" size="sm" variant="ghost" isDisabled={!canProbe}
                             onPress={() => void probe()}>自动识别</Button>
                         </InputGroup.Suffix>
                       </InputGroup>
+                      {origin && !siteOrigin && <span className="text-sm text-danger">请填写 HTTP(S) 地址，仅包含协议、主机和端口</span>}
                     </TextField>
+                    {changedOrigin && (
+                      <Checkbox isSelected={confirmedOrigin === changedOrigin} isDisabled={busy}
+                        onChange={selected => setConfirmedOrigin(selected ? changedOrigin : undefined)}>
+                        <Checkbox.Content>
+                          <Checkbox.Control><Checkbox.Indicator /></Checkbox.Control>
+                          <span className="text-sm [overflow-wrap:anywhere]">确认将高级设置中的请求头发送到新地址 {changedOrigin}</span>
+                        </Checkbox.Content>
+                      </Checkbox>
+                    )}
                     <Select isRequired isDisabled={busy} value={siteType}
                       onChange={value => setSiteType(siteTypes.find(type => type === value))}>
                       <Label>站点类型</Label>
@@ -308,11 +367,38 @@ export function ResourceDialog({
                     </Select.Popover>
                   </Select>
                 )}
-                {edit.path === "sites" && (
-                  <TextField value={remark} onChange={setRemark}>
-                    <Label>备注</Label>
-                    <Input variant="secondary" />
-                  </TextField>
+                {isSite && (
+                  <>
+                    <TextField isDisabled={busy} value={remark} onChange={setRemark}>
+                      <Label>备注</Label>
+                      <Input variant="secondary" />
+                    </TextField>
+                    <Disclosure className="min-w-0 rounded-2xl border border-border">
+                      <Disclosure.Heading level={3}>
+                        <Button type="button" slot="trigger" variant="ghost" aria-label="高级设置"
+                          className="group w-full justify-start rounded-2xl px-3 font-medium">
+                          高级设置
+                          <span className="ml-auto text-xs font-normal group-aria-expanded:invisible">
+                            {headerValidation?.error ? (
+                              <span className="text-danger">请求头配置有误</span>
+                            ) : requestHeadersEnabled ? (
+                              <span className="text-accent">请求头覆盖已启用</span>
+                            ) : hasHeaders && <span className="text-muted">请求头覆盖已关闭</span>}
+                          </span>
+                          <Disclosure.Indicator className="ms-0 text-muted" />
+                        </Button>
+                      </Disclosure.Heading>
+                      <Disclosure.Content>
+                        <Disclosure.Body className="px-1 pb-1">
+                          {headerDraft !== undefined && headerValidation && (
+                            <RequestHeaderEditor draft={headerDraft} validation={headerValidation} disabled={busy}
+                              enabled={requestHeadersEnabled} onEnabledChange={setRequestHeadersEnabled} onChange={setHeaderDraft} />
+                          )}
+                        </Disclosure.Body>
+                      </Disclosure.Content>
+                    </Disclosure>
+                    {headerDraft === undefined && !error && <p role="status">正在加载请求头…</p>}
+                  </>
                 )}
                 {error && (
                   <p role="alert" className="text-danger">

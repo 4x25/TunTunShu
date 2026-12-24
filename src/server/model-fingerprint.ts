@@ -44,7 +44,7 @@ async function collectSample(
   challenge: Challenge,
   model: ReturnType<typeof buildModel>,
   timeoutMs: number,
-  apiKey: string,
+  target: ModelTarget,
   signal: AbortSignal,
   onProgress?: (sample: FingerprintSampleProgress) => void,
 ) {
@@ -109,7 +109,7 @@ async function collectSample(
     if (!capped) error = finishReasonError(step.finishReason);
     outputTokens = step.usage.outputTokenDetails.textTokens ?? step.usage.outputTokens;
   } catch (cause) {
-    if (!capped) error = describeError(abortSignal.reason ?? cause, apiKey).message;
+    if (!capped) error = describeError(abortSignal.reason ?? cause, target).message;
   } finally {
     clearInterval(timer);
   }
@@ -168,9 +168,9 @@ export async function fingerprintUpstreamModel(
   signal.throwIfAborted();
   let model: ReturnType<typeof buildModel>;
   try {
-    model = buildModel(target.endpointType, target.origin, target.apiKey, target.upstreamName);
+    model = buildModel(target);
   } catch (cause) {
-    return failed(target, startedAt, describeError(cause, target.apiKey).message);
+    return failed(target, startedAt, describeError(cause, target).message);
   }
 
   const timeoutMs = Math.max(await resolveUpstreamTimeoutMs(), 120_000);
@@ -183,7 +183,7 @@ export async function fingerprintUpstreamModel(
   }
   signal.throwIfAborted();
   const samples = await Promise.all(generateChallenges(fingerprintSampleCount).map((challenge, index) =>
-    collectSample(index, challenge, model, timeoutMs, target.apiKey, signal, onProgress)
+    collectSample(index, challenge, model, timeoutMs, target, signal, onProgress)
   ));
   signal.throwIfAborted();
   let analysis: Analysis;
@@ -227,7 +227,7 @@ export async function fingerprintUpstreamModel(
       }
       return {
         ...sample,
-        text: redactSecret(text, target.apiKey).slice(0, MAX_RETURNED_SAMPLE_CHARS),
+        text: redactSecret(text, target).slice(0, MAX_RETURNED_SAMPLE_CHARS),
         usedNumbers: diagnostic.parsed_numbers,
         minimumNumbers: diagnostic.minimum_numbers,
         accepted: diagnostic.accepted,

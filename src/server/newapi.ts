@@ -1,33 +1,20 @@
 import { z } from "zod";
 import { defaultKeyName, selectableGroup } from "../shared/newapi.ts";
+import { parseSiteOrigin } from "../shared/upstream.ts";
+import { applyRequestHeaders, redactUpstream, type SiteRequest } from "./request-headers.ts";
 
-export const originInput = z
-  .string()
-  .trim()
-  .transform((value, context) => {
-    const url = URL.parse(value);
-    if (
-      !url ||
-      !["https:", "http:"].includes(url.protocol) ||
-      url.href !== `${url.origin}/`
-    ) {
-      context.addIssue({ code: "custom", message: "请输入纯 HTTP(S) Origin" });
-      return z.NEVER;
-    }
-    return url.origin;
-  });
+export const originInput = z.string().transform((value, context) => {
+  const origin = parseSiteOrigin(value);
+  if (origin) return origin;
+  context.addIssue({ code: "custom", message: "请输入纯 HTTP(S) Origin" });
+  return z.NEVER;
+});
 
-export interface AccountAuth {
-  origin: string;
-  user_id: string;
-  access_token: string;
-}
-
-export type AccountCredential = {
-  origin: string;
+export type AccountCredential = SiteRequest & {
   user_id?: string;
   access_token: string;
 };
+export type AccountAuth = AccountCredential & { user_id: string };
 
 const envelope = z.object({
   success: z.boolean(),
@@ -36,6 +23,9 @@ const envelope = z.object({
   code: z.string().optional(),
   message_key: z.string().optional(),
 });
+
+export const checkinDisabled =
+  /签到功能未启用|签到未启用|签到功能已关闭|check-in (?:feature )?is not enabled/i;
 
 export class UpstreamError extends Error {
   readonly status: number;
@@ -47,12 +37,20 @@ export class UpstreamError extends Error {
   }
 }
 
+// An identity inferred from a fixed Authorization header belongs to that header's
+// owner, who may be different from the owner of the token being enrolled.
+export function requireTokenIdentity(site: Pick<SiteRequest, "request_headers">, token?: string) {
+  const override = new Headers(site.request_headers).get("authorization");
+  if (override === null || (token && /^Bearer\s+(.+)$/i.exec(override)?.[1] === token)) return;
+  throw new UpstreamError(409, "identity_overridden", "无法核对令牌所属账号，请先关闭站点的请求头覆盖或移除 Authorization 再录入");
+}
+
 export async function upstream(
-  origin: string,
+  site: SiteRequest,
   path: string,
   init: RequestInit = {},
 ) {
-  const url = originInput.parse(origin) + path;
+  const url = originInput.parse(site.origin) + path;
   const headers = new Headers(init.headers);
   headers.set(
     "User-Agent",
@@ -61,7 +59,7 @@ export async function upstream(
   try {
     const response = await fetch(url, {
       ...init,
-      headers,
+      headers: applyRequestHeaders(headers, site.request_headers),
       redirect: "error",
       signal: AbortSignal.timeout(15_000),
     });
@@ -80,35 +78,33 @@ export function parseJson(body: string): unknown {
 }
 
 export async function newApi(
-  origin: string,
+  site: SiteRequest & { access_token?: string; user_id?: string },
   path: string,
-  auth?: AccountCredential,
   method = "GET",
   payload?: unknown,
 ) {
   const headers = new Headers({ Accept: "application/json" });
-  if (auth) {
-    headers.set("Authorization", `Bearer ${auth.access_token}`);
-    if (auth.user_id) headers.set("New-Api-User", auth.user_id);
+  if (site.access_token) {
+    headers.set("Authorization", `Bearer ${site.access_token}`);
+    if (site.user_id) headers.set("New-Api-User", site.user_id);
   }
   if (payload !== undefined) headers.set("Content-Type", "application/json");
-  const { response, body } = await upstream(origin, path, {
+  const { response, body } = await upstream(site, path, {
     headers,
     method,
     body: payload === undefined ? undefined : JSON.stringify(payload),
   });
   const parsed = envelope.safeParse(parseJson(body)).data;
   if (response.ok && parsed?.success) return parsed.data;
-  const code =
-    parsed?.code ??
-    (response.status === 401 ? "token_invalid" : "business_error");
   const message =
     parsed?.message_key ??
     parsed?.message ??
     `上游请求失败（HTTP ${response.status}）`;
-  const safe = auth?.access_token
-    ? message.replaceAll(auth.access_token, "[已隐藏]")
-    : message;
+  if (path === "/api/user/checkin" && checkinDisabled.test(message))
+    throw new UpstreamError(response.status, "checkin_disabled", "签到功能未启用");
+  const code = parsed?.code ? redactUpstream(parsed.code, site.request_headers, site.access_token)
+    : response.status === 401 ? "token_invalid" : "business_error";
+  const safe = redactUpstream(message, site.request_headers, site.access_token);
   throw new UpstreamError(response.status, code, safe.slice(0, 300));
 }
 
@@ -134,11 +130,7 @@ export async function listTokens(auth: AccountAuth) {
   let total: number | undefined;
   for (let page = 1; ; page++) {
     const result = tokenPage.parse(
-      await newApi(
-        auth.origin,
-        `/api/token/?p=${page}&page_size=100&size=100`,
-        auth,
-      ),
+      await newApi(auth, `/api/token/?p=${page}&page_size=100&size=100`),
     );
     total ??= result.total;
     if (total !== result.total) throw new Error("上游 Key 列表有变动，请重试");
@@ -163,7 +155,7 @@ export async function revealKeys(auth: AccountAuth, ids: number[]) {
       const batch = z
         .object({ keys: z.record(z.string(), usableKey) })
         .parse(
-          await newApi(auth.origin, "/api/token/batch/keys", auth, "POST", {
+          await newApi(auth, "/api/token/batch/keys", "POST", {
             ids: group,
           }),
         );
@@ -172,10 +164,10 @@ export async function revealKeys(auth: AccountAuth, ids: number[]) {
       if (!missingRoute(error)) throw error;
       for (const id of group) {
         const path = `/api/token/${id}/key`;
-        const data = await newApi(auth.origin, path, auth, "POST").catch(
+        const data = await newApi(auth, path, "POST").catch(
           (error) => {
             if (!missingRoute(error)) throw error;
-            return newApi(auth.origin, path, auth);
+            return newApi(auth, path);
           },
         );
         keys.set(id, z.object({ key: usableKey }).parse(data).key);
@@ -187,7 +179,7 @@ export async function revealKeys(auth: AccountAuth, ids: number[]) {
 
 export async function keyGroups(auth: AccountAuth) {
   const groups = z.record(z.string(), z.unknown()).parse(
-    await newApi(auth.origin, "/api/user/self/groups", auth),
+    await newApi(auth, "/api/user/self/groups"),
   );
   return Object.keys(groups).filter(selectableGroup);
 }
@@ -210,7 +202,7 @@ const detail = token.extend({
 });
 
 export async function keyDetail(auth: AccountAuth, tokenId: string) {
-  const data = detail.parse(await newApi(auth.origin, `/api/token/${tokenId}`, auth));
+  const data = detail.parse(await newApi(auth, `/api/token/${tokenId}`));
   if (String(data.id) !== tokenId)
     throw new UpstreamError(409, "token_mismatch", "上游 Key 编号不匹配，请重新检测账号");
   return data;
@@ -220,7 +212,7 @@ type KeySettings = Awaited<ReturnType<typeof keySettings>>;
 
 export async function createKey(auth: AccountAuth, settings: KeySettings) {
   const before = new Set((await listTokens(auth)).map(({ id }) => id));
-  await newApi(auth.origin, "/api/token/", auth, "POST", settings);
+  await newApi(auth, "/api/token/", "POST", settings);
   // new-api returns success without an ID. Never guess between concurrent creations.
   try {
     const matches = (await listTokens(auth)).filter((item) =>
@@ -238,13 +230,13 @@ export async function createKey(auth: AccountAuth, settings: KeySettings) {
 
 export async function updateKey(auth: AccountAuth, current: z.infer<typeof detail>, settings: KeySettings) {
   const { id, model_limits, model_limits_enabled, allow_ips } = current;
-  return newApi(auth.origin, "/api/token/", auth, "PUT", {
+  return newApi(auth, "/api/token/", "PUT", {
     id, model_limits, model_limits_enabled, allow_ips, ...settings,
   });
 }
 
 export async function deleteKey(auth: AccountAuth, tokenId: string) {
-  await newApi(auth.origin, `/api/token/${tokenId}`, auth, "DELETE");
+  await newApi(auth, `/api/token/${tokenId}`, "DELETE");
 }
 
 export async function setUpstreamKeyEnabled(
@@ -255,13 +247,7 @@ export async function setUpstreamKeyEnabled(
   const id = z.coerce.number().int().positive().parse(tokenId);
   const status = enabled ? 1 : 2;
   // The modern response contains the token; older versions may only return success.
-  const result = await newApi(
-    auth.origin,
-    "/api/token/?status_only=true",
-    auth,
-    "PUT",
-    { id, status },
-  );
+  const result = await newApi(auth, "/api/token/?status_only=true", "PUT", { id, status });
   if (
     result &&
     typeof result === "object" &&

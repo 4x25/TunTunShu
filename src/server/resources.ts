@@ -14,6 +14,7 @@ import {
   listTokens,
   originInput,
   parseJson,
+  requireTokenIdentity,
   revealKeys,
   setUpstreamKeyEnabled,
   upstream,
@@ -26,6 +27,8 @@ import { fetchPerf, rowPerf } from "./perf.ts";
 import { endpointTypes, fingerprintStreamType, type FingerprintEvent } from "../shared/model-diagnostics.ts";
 import { isScopedAccessToken, selectableGroup } from "../shared/newapi.ts";
 import { identifySite, siteTypes, type SiteType } from "../shared/upstream.ts";
+import { validateRequestHeaders, type RequestHeaders } from "../shared/request-headers.ts";
+import { activeRequestHeaders, redactUpstream } from "./request-headers.ts";
 import * as sub from "./sub2api.ts";
 import { enrollSub, readSub, type AccountSession } from "./sub2api-session.ts";
 import { loadModelTarget } from "./model-target.ts";
@@ -45,6 +48,12 @@ const id = z
       .refine((value) => BigInt(value) <= 9223372036854775807n),
   );
 const text = z.string().trim().min(1).max(500);
+const requestHeaders = z.unknown().transform((input, context) => {
+  const result = validateRequestHeaders(input);
+  if (result.headers) return result.headers;
+  context.addIssue({ code: "custom", message: result.error });
+  return z.NEVER;
+});
 const enabled = z.boolean().optional();
 const siteForm = z.object({
   origin: originInput,
@@ -52,6 +61,8 @@ const siteForm = z.object({
   name: text.nullish(),
   remark: z.string().trim().max(2000).nullish(),
   enabled,
+  requestHeaders: requestHeaders.optional(),
+  requestHeadersEnabled: z.boolean().optional(),
 });
 const accountForm = z.object({
   siteId: id,
@@ -106,26 +117,36 @@ const keyPatch = z.union([z.strictObject({ enabled: z.boolean() }), keyForm]);
 class Missing extends Error {}
 class Conflict extends Error {}
 class Invalid extends Error {}
-type Site = { origin: string; site_type: SiteType };
+type Site = { origin: string; site_type: SiteType; request_headers: RequestHeaders };
 type ManagedAccount = AccountSession & Site & { checkin_enabled: boolean | null };
 async function json(request: Request): Promise<unknown> {
   return request.json().catch(() => null);
 }
 
+async function loadSite(siteId: string) {
+  const db = database();
+  const [site] = await db<Site[]>`select s.origin,s.site_type,${activeRequestHeaders(db)} as request_headers
+    from public.sites s where s.id=${siteId}`;
+  if (!site) throw new Missing("站点不存在");
+  return site;
+}
+
 async function accountAuth(accountId: string) {
-  const [row] = await database()<ManagedAccount[]>`select a.id,s.origin,s.site_type,a.user_id,a.access_token,a.refresh_token,a.site_id,
+  const db = database();
+  const [row] = await db<ManagedAccount[]>`select a.id,s.origin,s.site_type,a.user_id,a.access_token,a.refresh_token,a.site_id,
     a.credential_version,a.access_token_expires_at,a.token_refreshed_at,a.auth_error,
-    s.status_data->'checkin_enabled' as checkin_enabled from public.accounts a join public.sites s on s.id=a.site_id where a.id=${accountId}`;
+    s.status_data->'checkin_enabled' as checkin_enabled,${activeRequestHeaders(db)} as request_headers
+    from public.accounts a join public.sites s on s.id=a.site_id where a.id=${accountId}`;
   if (!row) throw new Missing("账号不存在");
   return row;
 }
 
 async function verifiedAccount(auth: ManagedAccount) {
   if (auth.site_type === "sub2api") return readSub(auth, async current => ({
-    auth: current, profile: await sub.profile(current.origin, current.access_token, current.user_id),
+    auth: current, profile: await sub.profile(current),
     usedQuota: undefined,
   }));
-  const data = profile.parse(await newApi(auth.origin, "/api/user/self", auth));
+  const data = profile.parse(await newApi(auth, "/api/user/self"));
   if (data.id !== auth.user_id)
     throw new UpstreamError(401, "token_invalid", "令牌所属用户不匹配");
   return { auth, profile: data, usedQuota: data.used_quota };
@@ -184,7 +205,7 @@ async function syncKeys(accountId: string, auth: ManagedAccount) {
   );
   const { newKeys, removedKeys } = await db.begin(async (tx) => {
     const [current] = await tx<
-      (Site & { access_token: string; credential_version: string; key_snapshot_version: string; user_id: string })[]
+      (Pick<Site, "origin" | "site_type"> & { access_token: string; credential_version: string; key_snapshot_version: string; user_id: string })[]
     >`select a.access_token,a.credential_version,a.key_snapshot_version,a.user_id,s.origin,s.site_type from public.accounts a join public.sites s on s.id=a.site_id where a.id=${accountId} for update of a`;
     if (
       !current ||
@@ -229,12 +250,14 @@ async function modelSync(keyId: string) {
       upstream_status: number | null;
       site_id: string;
       account_id: string;
+      request_headers: RequestHeaders;
     }[]
-  >`select k.key,s.origin,k.upstream_status,a.site_id,k.account_id from public.api_keys k join public.accounts a on a.id=k.account_id join public.sites s on s.id=a.site_id where k.id=${keyId}`;
+  >`select k.key,s.origin,k.upstream_status,a.site_id,k.account_id,${activeRequestHeaders(db)} as request_headers
+    from public.api_keys k join public.accounts a on a.id=k.account_id join public.sites s on s.id=a.site_id where k.id=${keyId}`;
   if (!key) throw new Missing("Key 不存在");
   if (key.upstream_status !== 1) throw new Error("只能拉取已启用 Key 的模型");
   const result = await (async () => {
-    const { response, body } = await upstream(key.origin, "/v1/models", {
+    const { response, body } = await upstream(key, "/v1/models", {
       headers: { Authorization: `Bearer ${key.key}` },
     });
     const parsed = z
@@ -248,11 +271,12 @@ async function modelSync(keyId: string) {
           .object({ error: z.object({ message: z.string() }) })
           .safeParse(payload).data?.error.message ??
         z.object({ error: z.string() }).safeParse(payload).data?.error ??
-        (body ? body.replace(/\s+/g, " ").trim().slice(0, 500) : "响应为空");
+        (body || "响应为空");
+      const safe = redactUpstream(detail, key.request_headers, key.key).replace(/\s+/g, " ").trim();
       throw new UpstreamError(
         response.status,
         "model_sync",
-        `HTTP ${response.status}：${detail.replaceAll(key.key, "[已隐藏]").slice(0, 600)}`,
+        `HTTP ${response.status}：${safe.slice(0, 600)}`,
       );
     }
     return parsed;
@@ -286,27 +310,23 @@ async function modelSync(keyId: string) {
   return { count: modelNames.length, models: modelNames.toSorted() };
 }
 
-function detectionError(error: unknown, secret?: string) {
+function detectionError(error: unknown, headers: RequestHeaders, secret?: string) {
   const message = error instanceof Error ? error.message : String(error);
-  return (secret ? message.replaceAll(secret, "[已隐藏]") : message).slice(
-    0,
-    600,
-  );
+  return redactUpstream(message, headers, secret).slice(0, 600);
 }
 
 async function detectSite(siteId: string) {
   const db = database();
-  const [site] = await db<Site[]>`select origin,site_type from public.sites where id=${siteId}`;
-  if (!site) throw new Missing("站点不存在");
+  const site = await loadSite(siteId);
   const isSub = site.site_type === "sub2api";
   const [auth] = isSub ? [] : await db<
-    AccountAuth[]
-  >`select ${site.origin}::text as origin,user_id,access_token from public.accounts where site_id=${siteId} order by enabled desc,id limit 1`;
+    Pick<AccountAuth, "user_id" | "access_token">[]
+  >`select user_id,access_token from public.accounts where site_id=${siteId} order by enabled desc,id limit 1`;
   const [probe, perf] = await Promise.all([
-    (isSub ? sub.siteStatus(site.origin) : newApi(site.origin, "/api/status"))
+    (isSub ? sub.siteStatus(site) : newApi(site, "/api/status"))
       .then((data) => ({ data }) as const)
       .catch((error: unknown) => ({ error }) as const),
-    isSub ? { state: "unsupported" } as const : fetchPerf(site.origin, auth),
+    isSub ? { state: "unsupported" } as const : fetchPerf(site, auth),
   ]);
   const data = "data" in probe ? probe.data : null;
   const fields = z
@@ -326,7 +346,7 @@ async function detectSite(siteId: string) {
   const error = healthy
     ? undefined
     : "error" in probe
-      ? detectionError(probe.error)
+      ? detectionError(probe.error, site.request_headers)
       : "上游状态接口未返回足够的有效信息";
   await db.begin(async (tx) => {
     await tx`update public.sites set status=${status},status_data=${healthy ? db.json(fields) : null},perf_metrics=${db.json(perf)},last_checked_at=now() where id=${siteId} and origin=${site.origin} and site_type=${site.site_type}`;
@@ -418,35 +438,50 @@ for (const [index, route] of names.entries()) {
   });
 }
 
-function probeSite(origin: string) {
+type SiteHeaders = Pick<z.infer<typeof siteForm>, "requestHeaders" | "requestHeadersEnabled">;
+
+// Clients that only supply a header map expect a nonempty map to take effect.
+function headersEnabled({ requestHeaders, requestHeadersEnabled }: SiteHeaders) {
+  return requestHeadersEnabled ?? (requestHeaders && Object.keys(requestHeaders).length > 0);
+}
+
+function probeSite(form: SiteHeaders & { origin: string }) {
+  const site = { origin: form.origin, request_headers: headersEnabled(form) ? form.requestHeaders : undefined };
   return identifySite(async path => {
-    const { response, body } = await upstream(origin, path);
+    const { response, body } = await upstream(site, path);
     return response.ok ? parseJson(body) : null;
   });
 }
 
 resources.get("/sites/:id", async (c) => {
   const siteId = id.parse(c.req.param("id"));
-  const [site] = await database()`select id,name,origin,site_type from public.sites where id=${siteId}`;
+  const db = database();
+  const detail = c.req.query("summary") === "true" ? db`` : db`,request_headers,request_headers_enabled`;
+  const [site] = await db`select id,name,origin,site_type${detail} from public.sites where id=${siteId}`;
   if (!site) throw new Missing("站点不存在");
   return c.json(site);
 });
 resources.post("/sites/probe-name", async (c) => {
-  const { origin } = siteForm
-    .pick({ origin: true })
+  const form = siteForm
+    .pick({ origin: true, requestHeaders: true, requestHeadersEnabled: true })
     .parse(await json(c.req.raw));
-  const result = await probeSite(origin);
+  const result = await probeSite(form);
   if (!result) throw new Invalid("未能识别站点，请检查地址或手动选择类型");
   return c.json(result);
 });
 resources.post("/sites", async (c) => {
   const form = siteForm.extend({ detectedName: text.nullish() }).parse(await json(c.req.raw));
-  const info = form.name || form.detectedName ? null : await probeSite(form.origin);
+  const info = form.name || form.detectedName ? null : await probeSite(form);
   const name = form.name ?? form.detectedName ?? info?.name ?? new URL(form.origin).host;
   const siteType = form.siteType ?? info?.siteType ?? "new_api";
-  const [row] =
-    await database()`insert into public.sites(origin,name,site_type,remark) values(${form.origin},${name},${siteType},${form.remark ?? null})
-      on conflict(origin) do update set name=coalesce(${form.name ?? null},public.sites.name),remark=coalesce(${form.remark ?? null},public.sites.remark)
+  const useHeaders = headersEnabled(form);
+  const db = database();
+  const [row] = await db`insert into public.sites(origin,name,site_type,remark,request_headers,request_headers_enabled)
+      values(${form.origin},${name},${siteType},${form.remark ?? null},${db.json(form.requestHeaders ?? {})},${useHeaders ?? false})
+      on conflict(origin) do update set name=coalesce(${form.name ?? null},public.sites.name),
+        remark=coalesce(${form.remark ?? null},public.sites.remark),
+        request_headers=case when ${form.requestHeaders !== undefined} then excluded.request_headers else public.sites.request_headers end,
+        request_headers_enabled=coalesce(${useHeaders ?? null},public.sites.request_headers_enabled)
       where ${!form.siteType} or public.sites.site_type=excluded.site_type returning id`;
   if (!row) throw new Conflict("该地址已录入为其他站点类型，请先编辑站点");
   void withSite(row.id, () => detectSite(row.id)).catch(() => undefined);
@@ -459,37 +494,39 @@ resources.post("/sites/:id/health-check", async (c) => {
 resources.patch("/sites/:id", async (c) => {
   const siteId = id.parse(c.req.param("id"));
   const form = siteForm.partial().parse(await json(c.req.raw));
+  const db = database();
   const changes = {
     origin: form.origin,
     site_type: form.siteType,
     name: form.name ?? undefined,
     enabled: form.enabled,
     remark: form.remark,
+    request_headers: form.requestHeaders && db.json(form.requestHeaders),
+    request_headers_enabled: headersEnabled(form),
   };
   const row = await withSite(siteId, async () => {
-    const db = database();
     return db.begin(async (tx) => {
       const [locked] =
-        await tx`select id,origin,site_type from public.sites where id=${siteId} for update`;
+        await tx`select id,origin,site_type,request_headers <> '{}'::jsonb as has_headers from public.sites where id=${siteId} for update`;
       if (!locked) throw new Missing("站点不存在");
       if (form.origin && form.origin !== locked.origin) {
         const [account] = await tx`select id from public.accounts where site_id=${siteId} limit 1`;
         if (account) throw new Conflict("该站点已有账号，不能直接更改 Origin");
+        if (locked.has_headers && form.requestHeaders === undefined)
+          throw new Conflict("更改 Origin 时请同时确认新地址使用的请求头");
       }
       if (form.siteType && form.siteType !== locked.site_type) {
         const [account] = await tx`select id from public.accounts where site_id=${siteId} limit 1`;
         if (account) throw new Conflict("该站点已有账号，切换类型前请先移除关联账号");
         await tx`update public.sites set status='unknown',status_data=null,perf_metrics=null where id=${siteId}`;
       }
-      const fields = Object.fromEntries(
-        Object.entries(changes).filter(([, value]) => value !== undefined),
-      ) as Record<string, string | boolean | null>;
+      const fields = Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined));
       if (Object.keys(fields).length)
         await tx`update public.sites set ${tx(fields)} where id=${siteId}`;
       return { id: siteId };
     });
   });
-  if (form.origin || form.siteType)
+  if (form.origin || form.siteType || form.requestHeaders || form.requestHeadersEnabled !== undefined)
     void withSite(siteId, () => detectSite(siteId)).catch(() => undefined);
   return c.json(row);
 });
@@ -501,8 +538,7 @@ function syncEnrolledAccount(siteId: string, id: string) {
 resources.post("/accounts", async (c) => {
   const form = accountForm.parse(await json(c.req.raw));
   const db = database();
-  const [site] = await db<Site[]>`select origin,site_type from public.sites where id=${form.siteId}`;
-  if (!site) throw new Missing("站点不存在");
+  const site = await loadSite(form.siteId);
   if (form.siteOrigin && form.siteOrigin !== site.origin) throw new Conflict("站点地址已变更，请重新打开账号表单");
   if (site.site_type === "sub2api") {
     const { refreshToken, siteId } = form;
@@ -521,6 +557,7 @@ resources.post("/accounts", async (c) => {
     const identity = await accountIdentity({
       origin: site.origin,
       access_token: accessToken,
+      request_headers: site.request_headers,
     });
     userId = identity.id;
     inferredName = identity.username;
@@ -529,6 +566,7 @@ resources.post("/accounts", async (c) => {
     origin: site.origin,
     user_id: userId,
     access_token: accessToken,
+    request_headers: site.request_headers,
   };
   const name =
     form.name ??
@@ -581,6 +619,7 @@ resources.patch("/accounts/:id", async (c) => {
         await accountIdentity({
           origin: current.origin,
           access_token: form.accessToken,
+          request_headers: current.request_headers,
         })
       ).id;
     }
@@ -648,9 +687,10 @@ resources.get("/accounts/:id/credentials", async (c) => {
 });
 
 async function accountIdentity(auth: AccountCredential) {
+  if (!auth.user_id) requireTokenIdentity(auth, auth.access_token);
   const data = z
     .object({ id, username: text })
-    .parse(await newApi(auth.origin, "/api/user/self", auth));
+    .parse(await newApi(auth, "/api/user/self"));
   if (auth.user_id && data.id !== auth.user_id)
     throw new UpstreamError(401, "token_invalid", "令牌所属用户不匹配");
   return data;
@@ -663,8 +703,7 @@ resources.post("/accounts/probe-name", async (c) => {
   const form = accountForm
     .pick({ siteId: true, userId: true, accessToken: true })
     .parse(await json(c.req.raw));
-  const [site] = await database()<Site[]>`select origin,site_type from public.sites where id=${form.siteId}`;
-  if (!site) throw new Missing("站点不存在");
+  const site = await loadSite(form.siteId);
   if (site.site_type === "sub2api") throw new Invalid("保存账号时自动获取名称");
   if (!form.accessToken) throw new Invalid("请填写访问令牌");
   if (!form.userId && !isScopedAccessToken(form.accessToken))
@@ -674,6 +713,7 @@ resources.post("/accounts/probe-name", async (c) => {
       origin: site.origin,
       user_id: form.userId,
       access_token: form.accessToken,
+      request_headers: site.request_headers,
     }),
   });
 });
@@ -760,7 +800,7 @@ async function accountSync(accountId: string, models: "new" | "all" | "skip" = "
     ["Key 同步", result[1]],
   ] as const) {
     if (part.status !== "rejected") continue;
-    const detail = detectionError(part.reason, auth.access_token);
+    const detail = detectionError(part.reason, auth.request_headers, auth.access_token);
     const phases = failures.get(detail) ?? [];
     phases.push(phase);
     failures.set(detail, phases);
@@ -1060,7 +1100,7 @@ async function checkinAccount(accountId: string) {
       : await directCheckin(auth);
   const quota =
     result.state === "checked"
-      ? await newApi(auth.origin, "/api/user/self", auth)
+      ? await newApi(auth, "/api/user/self")
           .then((value) => profile.safeParse(value).data)
           .catch(() => undefined)
       : undefined;

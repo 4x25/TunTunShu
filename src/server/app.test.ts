@@ -54,6 +54,23 @@ test("管理模型接口优先于网关端点匹配，整个 /api 命名空间�
   expect(upstreamFetch).not.toHaveBeenCalled();
 });
 
+test("站点详情需要管理鉴权，非法请求头在读写数据库或访问上游前被拒绝", async () => {
+  const server = app();
+  expect((await server.request("/api/sites/1")).status).toBe(401);
+  const headers = { Authorization: "Bearer test-admin", "Content-Type": "application/json" };
+  for (const requestHeaders of [null, [], { "X-Key": 1 }, { "bad name": "v" }, { X: "a", x: "b" },
+    { "X-Key": "test\r\nInjected: value" }, { "X-Key": "\0" }, { "X-Key": "\u007f" }, { "X-Key": "中文" }]) {
+    for (const [method, path] of [["PATCH", "/api/sites/1"], ["POST", "/api/sites"], ["POST", "/api/sites/probe-name"]]) {
+      const response = await server.request(path, {
+        method, headers, body: JSON.stringify({ origin: "https://site.example", requestHeaders }),
+      });
+      expect(response.status, `${method} ${path} ${JSON.stringify(requestHeaders)}`).toBe(400);
+    }
+  }
+  expect(query).not.toHaveBeenCalled();
+  expect(upstreamFetch).not.toHaveBeenCalled();
+});
+
 test("免登只向已鉴权的请求返回所选账号的访问令牌，过期时提示检测账号", async () => {
   const server = app();
   const path = "/api/accounts/23/credentials";

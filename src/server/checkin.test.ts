@@ -33,14 +33,14 @@ it("recognizes disabled, challenge, and unrelated HTML as distinct cases", () =>
   ).toBe("failed");
 });
 
-it("checks the upstream feature flag before asking for manual verification", async () => {
+it.each(["签到功能未启用", "Check-in feature is not enabled"])("checks the feature flag before redaction: %s", async message => {
   const fetch = vi
     .fn()
     .mockResolvedValueOnce(
       Response.json({ success: false, message: "Turnstile token required" }),
     )
     .mockResolvedValueOnce(
-      Response.json({ success: false, message: "签到功能未启用" }),
+      Response.json({ success: false, message }),
     );
   vi.stubGlobal("fetch", fetch);
   await expect(
@@ -48,8 +48,10 @@ it("checks the upstream feature flag before asking for manual verification", asy
       origin: "https://new-api.example",
       user_id: "1",
       access_token: "test",
+      request_headers: { "X-Site": "checkin-override", "Accept-Language": "en" },
     }),
   ).resolves.toEqual({ state: "disabled" });
+  for (const [, init] of fetch.mock.calls) expect(init.headers.get("x-site")).toBe("checkin-override");
   expect(fetch.mock.calls.map((call) => call[1].method)).toEqual([
     "POST",
     "GET",
@@ -59,7 +61,7 @@ it("checks the upstream feature flag before asking for manual verification", asy
 it("surfaces the upstream failure detail with the token redacted", async () => {
   const fetch = vi.fn().mockResolvedValueOnce(
     new Response(
-      JSON.stringify({ success: false, message: "token test invalid" }),
+      JSON.stringify({ success: false, message: "token test invalid: session-abc" }),
       { status: 500 },
     ),
   );
@@ -69,8 +71,9 @@ it("surfaces the upstream failure detail with the token redacted", async () => {
       origin: "https://new-api.example",
       user_id: "1",
       access_token: "test",
+      request_headers: { Cookie: "sid=session-abc" },
     }),
-  ).resolves.toEqual({ state: "failed", message: "token [已隐藏] invalid" });
+  ).resolves.toEqual({ state: "failed", message: "token [已隐藏] invalid: [已隐藏]" });
 });
 
 it("uses the configured day across time zones", () => {

@@ -24,6 +24,20 @@ const ok = (data: unknown) => Response.json({ success: true, data });
 afterEach(() => vi.unstubAllGlobals());
 
 describe("new-api", () => {
+  it("applies site request headers after generated authentication and User-Agent headers", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(ok({ id: 17 }));
+    vi.stubGlobal("fetch", fetch);
+    await newApi({
+      ...auth,
+      request_headers: { authorization: "Bearer override", "User-Agent": "custom-agent", "X-Test": "1" },
+    }, "/api/user/self");
+    const headers = new Headers(fetch.mock.calls[0][1]?.headers);
+    expect(headers.get("authorization")).toBe("Bearer override");
+    expect(headers.get("user-agent")).toBe("custom-agent");
+    expect(headers.get("x-test")).toBe("1");
+    expect(headers.get("new-api-user")).toBe(auth.user_id);
+  });
+
   it("only accepts selectable groups from the account and respects the upstream byte limit", async () => {
     const fetch = vi.fn(async () => ok({ auto: {}, "": {}, vip: {} }));
     vi.stubGlobal("fetch", fetch);
@@ -140,11 +154,8 @@ describe("new-api", () => {
       .mockResolvedValueOnce(ok({ id: 7, username: "scoped" }))
       .mockResolvedValueOnce(ok({ id: 17, username: "legacy" }));
     vi.stubGlobal("fetch", fetch);
-    await newApi("https://upstream.example", "/api/user/self", {
-      origin: "https://upstream.example",
-      access_token: "nap_synthetic",
-    });
-    await newApi("https://upstream.example", "/api/user/self", auth);
+    await newApi({ origin: auth.origin, access_token: "nap_synthetic" }, "/api/user/self");
+    await newApi(auth, "/api/user/self");
     expect(fetch.mock.calls[0][1].headers.has("new-api-user")).toBe(false);
     expect(fetch.mock.calls[1][1].headers.get("new-api-user")).toBe("17");
   });

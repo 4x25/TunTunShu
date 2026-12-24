@@ -4,7 +4,8 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { database } from "./db/client.ts";
 import { originInput } from "./newapi.ts";
-import type { EndpointType, TestKind, TestResult, TestToolCall } from "../shared/model-diagnostics.ts";
+import { applyRequestHeaders, redactUpstream } from "./request-headers.ts";
+import type { TestKind, TestResult, TestToolCall } from "../shared/model-diagnostics.ts";
 import type { ModelTarget } from "./model-target.ts";
 import { TEST_IMAGES, type TestImage } from "./model-test-images.ts";
 
@@ -42,59 +43,51 @@ function sniffImageMime(b64: string): string {
   if (b64.startsWith("UklGR")) return "image/webp";
   return "image/png";
 }
-/**
- * @ai-sdk/openai 的 chat 路径会把内联图片的 image_url.url 写成裸 base64(无 data:
- * 前缀),上游会报「URL must be ... data or file URL」。此 fetch 包装在出站请求体里
- * 把裸 base64 的 image_url 补成合法 data URL。仅用于 openai_chat 端点。
- */
-const repairImageUrlFetch: typeof globalThis.fetch = (input, init) => {
-  const body = init?.body;
-  if (typeof body === "string" && body.includes('"image_url"')) {
-    try {
-      const obj = JSON.parse(body);
-      let changed = false;
-      for (const m of obj?.messages ?? []) {
-        if (!Array.isArray(m?.content)) continue;
-        for (const p of m.content) {
-          const url = p?.image_url?.url;
-          if (
-            p?.type === "image_url" && typeof url === "string" &&
-            !/^(https?:|data:|file:)/i.test(url)
-          ) {
-            p.image_url.url = `data:${sniffImageMime(url)};base64,${url}`;
-            changed = true;
-          }
+
+/** OpenAI Chat 的内联图片有时只包含裸 base64，发送前补成合法的 data URL。 */
+function repairImageUrls(body: RequestInit["body"]) {
+  if (typeof body !== "string" || !body.includes('"image_url"')) return body;
+  try {
+    const obj = JSON.parse(body);
+    let changed = false;
+    for (const message of obj?.messages ?? []) {
+      if (!Array.isArray(message?.content)) continue;
+      for (const part of message.content) {
+        const url = part?.image_url?.url;
+        if (part?.type === "image_url" && typeof url === "string" && !/^(https?:|data:|file:)/i.test(url)) {
+          part.image_url.url = `data:${sniffImageMime(url)};base64,${url}`;
+          changed = true;
         }
       }
-      if (changed) return upstreamFetch(input, { ...init, body: JSON.stringify(obj) });
-    } catch {
-      // 解析失败则原样发送
     }
+    if (changed) return JSON.stringify(obj);
+  } catch {
+    // 解析失败则原样发送
   }
-  return upstreamFetch(input, init);
-};
-
-const upstreamFetch: typeof globalThis.fetch = (input, init) =>
-  fetch(input, { ...init, redirect: "error" });
+  return body;
+}
 
 // ── 按端点类型构造 AI SDK 语言模型(baseURL=上游 origin, apiKey=上游 key) ──
-export function buildModel(
-  ep: EndpointType,
-  origin: string,
-  key: string,
-  name: string,
-) {
+export function buildModel(target: ModelTarget) {
+  const { endpointType: ep, origin, apiKey: key, upstreamName: name, requestHeaders } = target;
   const base = originInput.parse(origin);
+  const upstreamFetch: typeof globalThis.fetch = (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (new URL(url).origin !== base) throw new Error("模型请求地址与站点不匹配");
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    return fetch(input, {
+      ...init,
+      body: ep === "openai_chat" ? repairImageUrls(init?.body) : init?.body,
+      headers: applyRequestHeaders(headers, requestHeaders),
+      redirect: "error",
+    });
+  };
   // new-api 各格式端点通常都接受 Bearer;Anthropic/Gemini provider 默认分别发
   // x-api-key / x-goog-api-key,这里再补 Authorization 兜底。
   const headers = { Authorization: `Bearer ${key}` };
   switch (ep) {
     case "openai_chat":
-      return createOpenAI({
-        baseURL: `${base}/v1`,
-        apiKey: key,
-        fetch: repairImageUrlFetch,
-      }).chat(name);
+      return createOpenAI({ baseURL: `${base}/v1`, apiKey: key, fetch: upstreamFetch }).chat(name);
     case "openai_responses":
       return createOpenAI({ baseURL: `${base}/v1`, apiKey: key, fetch: upstreamFetch })
         .responses(name);
@@ -328,19 +321,13 @@ export async function resolveUpstreamTimeoutMs(): Promise<number> {
   return Math.max(sec, 15) * 1000;
 }
 
-/** 诊断回复和错误可能包含原始密钥或 URL 编码后的密钥。 */
-export function redactSecret(value: string, secret: string): string {
-  if (!secret) return value;
-  const encoded = encodeURIComponent(secret);
-  return value
-    .replaceAll(secret, "[REDACTED]")
-    .replaceAll(encoded, "[REDACTED]")
-    .replaceAll(encoded.replace(/%20/g, "+"), "[REDACTED]");
+export function redactSecret(value: string, target: ModelTarget): string {
+  return redactUpstream(value, target.requestHeaders, target.apiKey, "reply");
 }
 
 export function describeError(
   err: unknown,
-  secret: string,
+  target: ModelTarget,
 ): { message: string; httpStatus?: number } {
   const e = err as {
     name?: string;
@@ -353,21 +340,21 @@ export function describeError(
   }
   const status = typeof e?.statusCode === "number" ? e.statusCode : undefined;
   const body = typeof e?.responseBody === "string"
-    ? redactSecret(e.responseBody, secret).slice(0, 300)
+    ? redactUpstream(e.responseBody, target.requestHeaders, target.apiKey).slice(0, 300)
     : "";
-  const base = redactSecret(e?.message ?? String(err), secret);
+  const base = redactUpstream(e?.message ?? String(err), target.requestHeaders, target.apiKey);
   const message = [status, base, body && `| ${body}`]
     .filter(Boolean).join(" ").slice(0, 400);
   return { message, httpStatus: status };
 }
 
-function redactToolInput(value: unknown, secret: string): unknown {
-  if (typeof value === "string") return redactSecret(value, secret);
-  if (Array.isArray(value)) return value.map((item) => redactToolInput(item, secret));
+function redactToolInput(value: unknown, target: ModelTarget): unknown {
+  if (typeof value === "string") return redactSecret(value, target);
+  if (Array.isArray(value)) return value.map((item) => redactToolInput(item, target));
   if (value && typeof value === "object") {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [
-      redactSecret(key, secret),
-      redactToolInput(item, secret),
+      redactSecret(key, target),
+      redactToolInput(item, target),
     ]));
   }
   return value;
@@ -379,12 +366,12 @@ export async function testUpstreamModel(
   kind: TestKind,
   signal: AbortSignal,
 ): Promise<TestResult> {
-  const { endpointType, origin, apiKey, upstreamName } = target;
+  const { endpointType } = target;
   const spec = buildCase(kind);
   const timeoutMs = await resolveUpstreamTimeoutMs();
   const startedAt = Date.now();
   try {
-    const model = buildModel(endpointType, origin, apiKey, upstreamName);
+    const model = buildModel(target);
     const step = await streamDiagnostic(model, spec, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
       maxOutputTokens: MAX_OUTPUT_TOKENS,
@@ -399,17 +386,17 @@ export async function testUpstreamModel(
       kind,
       prompt: spec.prompt,
       imageLabel: spec.image?.label,
-      reply: redactSecret(out.text, apiKey),
+      reply: redactSecret(out.text, target),
       toolCalls: out.toolCalls.map(({ name, input }) => ({
-        name: redactSecret(name, apiKey),
-        input: redactToolInput(input, apiKey),
+        name: redactSecret(name, target),
+        input: redactToolInput(input, target),
       })),
       pass,
-      reason: redactSecret(reason, apiKey),
+      reason: redactSecret(reason, target),
       latencyMs: Date.now() - startedAt,
     };
   } catch (err) {
-    const { message, httpStatus } = describeError(err, apiKey);
+    const { message, httpStatus } = describeError(err, target);
     return {
       endpointType,
       kind,

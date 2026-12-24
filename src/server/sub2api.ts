@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { defaultKeyName } from "../shared/newapi.ts";
 import { subSettings, subSettingsPath } from "../shared/upstream.ts";
-import { parseJson, upstream, UpstreamError, type AccountAuth } from "./newapi.ts";
+import { parseJson, upstream, UpstreamError, type AccountAuth, type AccountCredential } from "./newapi.ts";
+import type { SiteRequest } from "./request-headers.ts";
 
 export const quotaPerUnit = 1_000_000;
 const hour = 3_600_000;
@@ -20,13 +21,13 @@ export function loginFailed() {
 }
 
 async function request(
-  origin: string, path: string, accessToken?: string, method = "GET", payload?: unknown,
+  site: SiteRequest & { access_token?: string }, path: string, method = "GET", payload?: unknown,
 ) {
   const headers = new Headers({ Accept: "application/json" });
-  if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+  if (site.access_token) headers.set("Authorization", `Bearer ${site.access_token}`);
   if (payload !== undefined) headers.set("Content-Type", "application/json");
   if (method === "POST" && path === "/api/v1/keys") headers.set("Idempotency-Key", crypto.randomUUID());
-  const { response, body } = await upstream(origin, path, {
+  const { response, body } = await upstream(site, path, {
     method, headers, body: payload === undefined ? undefined : JSON.stringify(payload),
   });
   const result = envelope.safeParse(parseJson(body)).data;
@@ -43,9 +44,9 @@ async function request(
   throw new UpstreamError(response.status, "sub2api_error", `Sub2API 请求失败（HTTP ${response.status}）`);
 }
 
-export async function siteStatus(origin: string) {
+export async function siteStatus(site: SiteRequest) {
   const [health, value] = await Promise.all([
-    upstream(origin, "/health"), request(origin, subSettingsPath),
+    upstream(site, "/health"), request(site, subSettingsPath),
   ]);
   const settings = subSettings(value);
   if (!health.response.ok || !z.object({ status: z.literal("ok") }).safeParse(parseJson(health.body)).success || !settings)
@@ -60,9 +61,9 @@ export function renewalDue(expires: Date | null, refreshed: Date | null, now = D
     expires.getTime() - now <= Math.min(2 * hour, lifetime / 2);
 }
 
-export async function rotate(origin: string, refreshToken: string) {
+export async function rotate(origin: string, refreshToken: string, requestHeaders?: SiteRequest["request_headers"]) {
   const refreshed = new Date();
-  const data = await request(origin, refreshPath, undefined, "POST", { refresh_token: refreshToken });
+  const data = await request({ origin, request_headers: requestHeaders }, refreshPath, "POST", { refresh_token: refreshToken });
   if (z.union([
     z.object({ requires_2fa: z.literal(true) }),
     z.object({ requires_captcha: z.literal(true) }),
@@ -79,17 +80,17 @@ export async function rotate(origin: string, refreshToken: string) {
   };
 }
 
-export async function profile(origin: string, token: string, expectedUser?: string) {
+export async function profile(auth: AccountCredential) {
   const user = z.object({
     id: positiveId.transform(String), username: z.string().trim().nullish(),
     email: z.string().trim().nullish(), balance: money,
-  }).parse(await request(origin, "/api/v1/auth/me", token));
-  if (expectedUser && user.id !== expectedUser) throw loginFailed();
+  }).parse(await request(auth, "/api/v1/auth/me"));
+  if (auth.user_id && user.id !== auth.user_id) throw loginFailed();
   return { id: user.id, username: user.username || user.email || user.id, quota: user.balance };
 }
 
 export async function usage(auth: AccountAuth) {
-  const result = await request(auth.origin, "/api/v1/usage/dashboard/stats", auth.access_token);
+  const result = await request(auth, "/api/v1/usage/dashboard/stats");
   return z.object({ total_actual_cost: money }).parse(result).total_actual_cost;
 }
 
@@ -118,9 +119,7 @@ export async function listTokens(auth: AccountAuth) {
   const secrets = new Set<string>();
   let total: number | undefined;
   for (let page = 1; ; page++) {
-    const result = keyPage.safeParse(await request(
-      auth.origin, `/api/v1/keys?page=${page}&page_size=100`, auth.access_token,
-    )).data;
+    const result = keyPage.safeParse(await request(auth, `/api/v1/keys?page=${page}&page_size=100`)).data;
     if (!result || result.page !== page || (total !== undefined && total !== result.total))
       throw new Error("上游 Key 列表不完整或已变更");
     total ??= result.total;
@@ -136,7 +135,7 @@ export async function listTokens(auth: AccountAuth) {
 }
 
 export async function keyGroups(auth: AccountAuth) {
-  const data = await request(auth.origin, "/api/v1/groups/available", auth.access_token);
+  const data = await request(auth, "/api/v1/groups/available");
   return z.array(z.object({ id: positiveId, name: z.string().trim().min(1), status: z.string().optional() }))
     .parse(data).filter(group => !group.status || group.status === "active")
     .map(({ id, name }) => ({ id: String(id), name }));
@@ -149,13 +148,13 @@ async function keySettings(auth: AccountAuth, form: { group: string; name?: stri
 }
 
 export async function keyDetail(auth: AccountAuth, id: string) {
-  const value = await request(auth.origin, `/api/v1/keys/${id}`, auth.access_token);
+  const value = await request(auth, `/api/v1/keys/${id}`);
   return checkedKey(auth, key.parse(value), id);
 }
 
 export async function createKey(auth: AccountAuth, form: { group: string; name?: string }) {
   const settings = await keySettings(auth, form);
-  const data = await request(auth.origin, "/api/v1/keys", auth.access_token, "POST", settings);
+  const data = await request(auth, "/api/v1/keys", "POST", settings);
   const item = key.safeParse(data).data;
   return item ? checkedKey(auth, item) : null;
 }
@@ -163,7 +162,7 @@ export async function createKey(auth: AccountAuth, form: { group: string; name?:
 export async function updateKey(auth: AccountAuth, id: string, form: { enabled: boolean } | { group: string; name?: string }) {
   const patch = "enabled" in form
     ? { status: form.enabled ? "active" : "inactive" } : await keySettings(auth, form);
-  const data = await request(auth.origin, `/api/v1/keys/${id}`, auth.access_token, "PUT", patch);
+  const data = await request(auth, `/api/v1/keys/${id}`, "PUT", patch);
   const item = checkedKey(auth, key.parse(data), id);
   if ("enabled" in form && item.status !== (form.enabled ? 1 : 2))
     throw new UpstreamError(409, "unexpected_token_status", "上游返回了不同的 Key 状态，请重新同步");
@@ -171,5 +170,5 @@ export async function updateKey(auth: AccountAuth, id: string, form: { enabled: 
 }
 
 export async function deleteKey(auth: AccountAuth, id: string) {
-  await request(auth.origin, `/api/v1/keys/${id}`, auth.access_token, "DELETE");
+  await request(auth, `/api/v1/keys/${id}`, "DELETE");
 }

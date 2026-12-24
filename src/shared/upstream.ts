@@ -6,6 +6,17 @@ export type SiteInfo = { siteType: SiteType; name: string | null };
 
 export const subSettingsPath = "/api/v1/settings/public";
 
+// Use the same destination for the editor's confirmation and the server's requests.
+export function parseSiteOrigin(input: string) {
+  try {
+    const url = new URL(input.trim());
+    if ((url.protocol === "https:" || url.protocol === "http:") && url.href === `${url.origin}/`)
+      return url.origin;
+  } catch {
+    return undefined;
+  }
+}
+
 export function enrollmentSite(search: URLSearchParams) {
   const site = search.get("site");
   return search.get("enroll") === "sub2api" && site && /^[1-9]\d{0,18}$/.test(site) ? site : null;

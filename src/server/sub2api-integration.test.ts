@@ -3,6 +3,7 @@ import { database } from "./db/client.ts";
 import { today } from "./checkin.ts";
 import { migrate } from "./db/migrate.ts";
 import { isolatedPostgres, pgBin } from "./db/test-postgres.ts";
+import { loadModelTarget } from "./model-target.ts";
 import { resources } from "./resources.ts";
 import { readSub, type AccountSession } from "./sub2api-session.ts";
 import { findTask, withSite } from "./tasks.ts";
@@ -95,6 +96,135 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     await vi.waitFor(() => expect(findTask(taskId)?.done).toBe(true));
     return api(`/tasks/${taskId}`);
   }
+
+  it("uses the site's overrides for enrollment, renewal, Key operations and model sync, then clears them", async () => {
+    const requestHeaders = { "X-Site": "synthetic-header", "User-Agent": "custom-client" };
+    expect(await api("/sites/1")).toMatchObject({ request_headers: {}, request_headers_enabled: false });
+    fetch.mockClear();
+    await api("/sites/1", "PATCH", { requestHeaders });
+    await withSite("1", async () => {});
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await api("/sites/1", "PATCH", { enabled: false });
+    await api("/sites", "POST", { origin, siteType: "sub2api", detectedName: "Quick entry" });
+    await withSite("1", async () => {});
+    expect(await api("/sites/1")).toMatchObject({ request_headers: requestHeaders, request_headers_enabled: true });
+    expect(await api("/sites/1?summary=true")).not.toHaveProperty("request_headers");
+    expect(await api("/sites/1?summary=true")).not.toHaveProperty("request_headers_enabled");
+    expect((await api("/sites")).items[0]).not.toHaveProperty("request_headers");
+    await api("/sites/1", "PATCH", { origin: "https://other.example" }, 409);
+    await enroll();
+    await db()`update public.accounts set access_token_expires_at=now()`;
+    await api("/accounts/1/groups");
+    fetch.mockResolvedValueOnce(Response.json({
+      error: { message: `rejected ${upstreamKey.key} synthetic-header` },
+    }, { status: 503 }));
+    const failure = await api("/api-keys/1/sync-models", "POST", undefined, 502);
+    expect(failure.error).toContain("rejected");
+    expect(JSON.stringify([failure, await db()`select message from public.system_task_logs`]))
+      .not.toMatch(/synthetic-key|synthetic-header/);
+    await api("/api-keys/1", "PATCH", { enabled: false });
+    expect(rotations).toBe(2);
+    expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(expect.arrayContaining([
+      "/health", "/api/v1/settings/public", "/api/v1/auth/refresh", "/api/v1/auth/me", "/api/v1/usage/dashboard/stats",
+      "/api/v1/keys", "/api/v1/groups/available", "/api/v1/keys/20", "/v1/models",
+    ]));
+    for (const [url, init] of fetch.mock.calls) {
+      const headers = new Headers(init?.headers);
+      expect(headers.get("x-site"), String(url)).toBe("synthetic-header");
+      expect(headers.get("user-agent")).toBe("custom-client");
+    }
+    fetch.mockClear();
+    await api("/sites/1", "PATCH", { requestHeaders: {} });
+    await withSite("1", async () => {});
+    expect((await api("/sites/1")).request_headers).toEqual({});
+    expect(fetch).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetch.mock.calls) expect(new Headers(init?.headers).has("x-site")).toBe(false);
+  });
+
+  it("retains disabled settings without applying them to probes, enrollment, renewal, models or diagnostics", async () => {
+    const requestHeaders = { "X-Site": "test-client", Authorization: "Bearer fixed" };
+    const form = { origin, requestHeaders, requestHeadersEnabled: false };
+    fetch.mockClear();
+    expect(await api("/sites/probe-name", "POST", form)).toMatchObject({ siteType: "sub2api" });
+    await api("/sites", "POST", form);
+    await withSite("1", async () => {});
+    await api("/sites", "POST", { origin, siteType: "sub2api", detectedName: "Quick entry" });
+    await withSite("1", async () => {});
+    expect(await api("/sites/1")).toMatchObject({ request_headers: requestHeaders, request_headers_enabled: false });
+    await enroll();
+    await db()`update public.accounts set access_token_expires_at=now()`;
+    await api("/accounts/1/groups");
+    expect(rotations).toBe(2);
+    expect((await loadModelTarget("1")).requestHeaders).toEqual({});
+    for (const [url, init] of fetch.mock.calls) {
+      const headers = new Headers(init?.headers);
+      expect(headers.has("X-Site"), String(url)).toBe(false);
+      expect(headers.get("Authorization"), String(url)).not.toBe("Bearer fixed");
+    }
+    for (const [method, requestHeadersEnabled] of [["PATCH", true], ["POST", false], ["POST", true], ["PATCH", false]] as const) {
+      fetch.mockClear();
+      if (method === "PATCH") await api("/sites/1", method, { requestHeadersEnabled });
+      else await api("/sites", method, { origin, detectedName: "Sub", requestHeadersEnabled });
+      await withSite("1", async () => {});
+      expect(await api("/sites/1")).toMatchObject({ request_headers: requestHeaders, request_headers_enabled: requestHeadersEnabled });
+      expect((await loadModelTarget("1")).requestHeaders).toEqual(requestHeadersEnabled ? requestHeaders : {});
+      expect(fetch).toHaveBeenCalledTimes(2);
+      for (const [, init] of fetch.mock.calls) {
+        const headers = new Headers(init?.headers);
+        expect(headers.has("X-Site")).toBe(requestHeadersEnabled);
+        expect(headers.get("Authorization")).toBe(requestHeadersEnabled ? "Bearer fixed" : null);
+      }
+    }
+  });
+
+  it("does not replace a different user's credentials based on an overridden Authorization header", async () => {
+    await enroll();
+    const requestHeaders = { aUtHoRiZaTiOn: "Bearer nap_original" };
+    await api("/sites/1", "PATCH", { requestHeaders });
+    await withSite("1", async () => {});
+    const dbClient = db();
+    await dbClient`insert into public.sites(origin,name,site_type,request_headers,request_headers_enabled)
+      values ('https://new.example','New','new_api',${dbClient.json(requestHeaders)},true)`;
+    await dbClient`insert into public.accounts(site_id,user_id,name,access_token) values (2,'8','Existing','nap_original')`;
+    fetch.mockClear();
+    for (const [siteId, token] of [["1", { refreshToken: "rt-1" }], ["2", { accessToken: "nap_other" }]] as const) {
+      expect(await api("/accounts", "POST", { siteId, ...token }, 409)).toMatchObject({ code: "identity_overridden" });
+      expect(await api(`/accounts/${siteId}`, "PATCH", token, 409)).toMatchObject({ code: "identity_overridden" });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await dbClient`select user_id,access_token,refresh_token from public.accounts order by id`).toEqual([
+      { user_id: "7", access_token: "jwt-1", refresh_token: "rt-1" },
+      { user_id: "8", access_token: "nap_original", refresh_token: null },
+    ]);
+  });
+
+  it("passes draft headers to detection and keeps New API errors and task logs free of header values", async () => {
+    const origin = "https://new.example";
+    const requestHeaders = { "X-Site": "synthetic-header" };
+    fetch.mockClear().mockImplementation(async url => {
+      const { pathname } = new URL(String(url));
+      if (pathname === "/api/status") return Response.json({ success: true, data: { system_name: "New", version: "1" } });
+      if (pathname === "/api/perf-metrics/summary") return Response.json({ success: true, data: { models: [] } });
+      return Response.json({ success: false, message: "rejected synthetic-header", code: "synthetic-header" });
+    });
+    expect(await api("/sites/probe-name", "POST", { origin, requestHeaders })).toEqual({ siteType: "new_api", name: "New" });
+    const { id } = await api("/sites", "POST", { origin, requestHeaders });
+    await withSite(id, async () => {});
+    expect((await api(`/sites/${id}`)).request_headers).toEqual(requestHeaders);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    for (const [, init] of fetch.mock.calls) {
+      const headers = new Headers(init?.headers);
+      expect(headers.get("x-site")).toBe("synthetic-header");
+      expect(headers.has("authorization")).toBe(false);
+    }
+    await api("/accounts", "POST", { siteId: id, userId: "8", accessToken: "synthetic-pat" });
+    await withSite(id, async () => {});
+    const result = await api("/accounts/1/sync", "POST");
+    expect(result.error).toContain("rejected");
+    expect(JSON.stringify([result, await api("/accounts"), await db()`select message from public.system_task_logs`]))
+      .not.toContain("synthetic-header");
+    for (const [, init] of fetch.mock.calls) expect(new Headers(init?.headers).get("x-site")).toBe("synthetic-header");
+  });
 
   it("commits the rotated pair before failed reads, preserves snapshots and never checks in", async () => {
     expect(await enroll()).toMatchObject({ id: "1", updated: false });

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { newApi, UpstreamError, type AccountAuth } from "./newapi.ts";
+import type { SiteRequest } from "./request-headers.ts";
 
 const rate = z.number().min(0).max(100);
 const metric = z.number().nonnegative();
@@ -22,18 +23,15 @@ type Cache =
   | { state: "unsupported" | "unauthorized" | "error" };
 const path = "/api/perf-metrics/summary?hours=24";
 
-export async function fetchPerf(
-  origin: string,
-  auth?: AccountAuth,
-): Promise<Cache> {
+export async function fetchPerf(site: SiteRequest, auth?: Pick<AccountAuth, "user_id" | "access_token">): Promise<Cache> {
   try {
-    const data = await newApi(origin, path, auth).catch((error) => {
+    const data = await newApi({ ...site, ...auth }, path).catch((error) => {
       if (
         auth &&
         error instanceof UpstreamError &&
         [401, 403].includes(error.status)
       )
-        return newApi(origin, path);
+        return newApi(site, path);
       throw error;
     });
     return { state: "ok", data: summary.parse(data) };

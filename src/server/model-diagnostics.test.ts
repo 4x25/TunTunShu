@@ -5,24 +5,28 @@ import { DEFAULT_DATA_URLS } from "lmfpd-sdk";
 import { afterAll, afterEach, expect, test, vi } from "vitest";
 import { adminApi } from "./auth.ts";
 import { resources } from "./resources.ts";
+import { loadModelTarget } from "./model-target.ts";
 import { TEST_IMAGES } from "./model-test-images.ts";
 import { fingerprintStreamType, type EndpointType, type FingerprintEvent, type FingerprintResult, type TestResult } from "../shared/model-diagnostics.ts";
 
 const query = vi.hoisted(() => vi.fn());
 vi.mock("./db/client.ts", () => ({ database: () => query }));
+vi.mock("./model-target.ts", () => ({ loadModelTarget: vi.fn() }));
 
 const app = adminApi("test-admin").route("/", resources);
 const modelId = "9223372036854775806";
 const apiKey = "synthetic-key";
 
-function target(endpointType: EndpointType = "openai_chat") {
-  query.mockResolvedValueOnce([{
+function target(endpointType: EndpointType = "openai_chat", requestHeaders: Record<string, string> = {}) {
+  vi.mocked(loadModelTarget).mockResolvedValueOnce({
     upstreamName: "test-model",
     endpointType,
+    requestHeaders,
     apiKey,
     origin: "https://upstream.example",
     mappedModel: null,
-  }]).mockResolvedValueOnce([]);
+  });
+  query.mockResolvedValueOnce([]);
 }
 
 function request(path: string, body?: object, accept = "application/json") {
@@ -72,6 +76,7 @@ function mockFingerprintFetch(upstream: typeof fetch, root = cache) {
 
 afterEach(() => {
   query.mockReset();
+  vi.mocked(loadModelTarget).mockReset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -84,9 +89,9 @@ test("模型诊断保留管理鉴权并拒绝不存在的模型", async () => {
     headers: { Authorization: "Bearer test-admin" },
   })).status).toBe(400);
   expect(query).not.toHaveBeenCalled();
-  query.mockResolvedValueOnce([]);
+  expect(loadModelTarget).not.toHaveBeenCalled();
   expect((await request("test", { kind: "chat" })).status).toBe(404);
-  expect(query.mock.calls[0][1]).toBe(modelId);
+  expect(loadModelTarget).toHaveBeenCalledExactlyOnceWith(modelId);
 });
 
 test("对话、图像和工具测试均请求流式输出，拼合回复和工具参数后判定", async () => {
@@ -135,17 +140,22 @@ test.each([
   ["claude_messages", "/v1/messages"],
   ["gemini_generate", "/v1beta/models/test-model:streamGenerateContent"],
 ] as const)("%s 使用对应流式端点并脱敏上游错误", async (endpointType, path) => {
-  target(endpointType);
+  target(endpointType, { "user-agent": "custom-agent", authorization: "Bearer site-credential", "X-Site": "header-secret" });
   const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-    Response.json({ error: { message: `Invalid key ${apiKey}` } }, { status: 400 }),
+    Response.json({ error: { message: `Invalid key ${apiKey} header-secret site-credential` } }, { status: 400 }),
   );
   vi.stubGlobal("fetch", fetchMock);
   const out = await (await request("test", { kind: "chat" })).json() as TestResult;
   expect(out).toMatchObject({ endpointType, pass: false, httpStatus: 400 });
   expect(out.error).toBeTruthy();
   expect(out.error).not.toContain(apiKey);
+  expect(out.error).not.toMatch(/site-credential|header-secret/);
   expect(fetchMock).toHaveBeenCalledTimes(1);
   const [url, init] = fetchMock.mock.calls[0];
+  const headers = new Headers(init?.headers);
+  expect(headers.get("x-site")).toBe("header-secret");
+  expect(headers.get("authorization")).toBe("Bearer site-credential");
+  expect(headers.get("user-agent")).toBe("custom-agent");
   const endpoint = new URL(String(url));
   expect(endpoint.pathname).toBe(path);
   if (endpointType === "gemini_generate") expect(endpoint.searchParams.get("alt")).toBe("sse");
@@ -196,10 +206,10 @@ test("指纹验证使用 SDK 生成三条挑战，达到目标后主动停止并
 }, 15_000);
 
 test("只有部分样本有效时保留排名并脱敏原文，失败的流不参与评分", async () => {
-  target();
+  target("openai_chat", { DNT: "1", "X-Api-Key": "xyz" });
   const short = content.slice(0, 1000);
   const fetchMock = vi.fn<typeof fetch>()
-    .mockResolvedValueOnce(chatResponse(chunk({ content: apiKey + " " + content })))
+    .mockResolvedValueOnce(chatResponse(chunk({ content: apiKey + " xyz " + content })))
     .mockResolvedValueOnce(chatResponse(chunk({ content: short }, "length")))
     .mockResolvedValueOnce(chatResponse(chunk({ content: "1, 2, 3, 999" }, "stop")));
   mockFingerprintFetch(fetchMock);
@@ -211,6 +221,8 @@ test("只有部分样本有效时保留排名并脱敏原文，失败的流不�
   expect(result.samples[2]).toMatchObject({ parsedNumbers: 3, usedNumbers: 0, rawOutOfRangeCount: 1 });
   expect(result.samples[2].minimumNumbers).toBeGreaterThan(3);
   expect(JSON.stringify(result)).not.toContain(apiKey);
+  expect(result.samples[0].text).not.toContain("xyz");
+  expect(result.samples[0].text).toContain(content.slice(0, 100));
 });
 
 test("首次加载失败时不向模型发送请求，重试成功后可离线复用并后台检查更新", async () => {
@@ -237,14 +249,18 @@ test("首次加载失败时不向模型发送请求，重试成功后可离线�
 }, 15_000);
 
 test("指纹验证首包失败时每个样本只请求一次并保留脱敏的上游错误", async () => {
-  target();
+  target("openai_chat", { "X-Site": "private/header" });
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
-    Response.json({ error: { message: `网关错误 ${apiKey}` } }, { status: 503 }),
+    Response.json({ error: { message: `网关错误 ${apiKey} private%2Fheader` } }, { status: 503 }),
   );
   mockFingerprintFetch(fetchMock);
   const result = await (await request("fingerprint")).json() as FingerprintResult;
   expect(fetchMock).toHaveBeenCalledTimes(3);
-  for (const [, init] of fetchMock.mock.calls) expect(JSON.parse(String(init?.body)).stream).toBe(true);
+  for (const [, init] of fetchMock.mock.calls) {
+    expect(JSON.parse(String(init?.body)).stream).toBe(true);
+    expect(new Headers(init?.headers).get("X-Site")).toBe("private/header");
+  }
+  expect(JSON.stringify(result)).not.toContain("private");
   expect(result.usedOutputs).toBe(0);
   expect(result.samples).toHaveLength(3);
   for (const sample of result.samples) {

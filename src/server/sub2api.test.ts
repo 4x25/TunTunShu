@@ -9,6 +9,17 @@ const first = { items: [key], total: 2, page: 1, pages: 2, page_size: 1 };
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("applies site request headers to Sub2API account requests", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(ok([]));
+  vi.stubGlobal("fetch", fetch);
+  await sub.keyGroups({ ...auth, request_headers: {
+    Authorization: "Bearer override", "X-Test": "sub-header",
+  } });
+  const headers = new Headers(fetch.mock.calls[0][1]?.headers);
+  expect(headers.get("authorization")).toBe("Bearer override");
+  expect(headers.get("x-test")).toBe("sub-header");
+});
+
 it("recognizes both protocols from their public settings and ignores fallback HTML", async () => {
   const read = vi.fn()
     .mockResolvedValueOnce({ success: true, data: { system_name: "New", version: "1" } })

@@ -33,7 +33,7 @@ async function mount(path: string, updated = false) {
   let enrolled = false;
   vi.mocked(api).mockImplementation(async (url, options) => {
     if (url === "/models") return [];
-    if (url === `/sites/${site.id}`) return site;
+    if (url === `/sites/${site.id}?summary=true`) return site;
     if (url === "/sites/probe-name") return { siteType: site.site_type, name: site.name };
     if (url === "/sites" && options?.method === "POST") return { id: site.id };
     if (url === "/accounts" && options?.method === "POST") {

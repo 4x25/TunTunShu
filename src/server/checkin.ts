@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { redactUpstream } from "./request-headers.ts";
 import {
+  checkinDisabled,
   newApi,
   parseJson,
   upstream,
@@ -38,26 +40,20 @@ const payload = z.object({
   message: z.string().optional(),
   message_key: z.string().optional(),
 });
-const disabled =
-  /签到功能未启用|签到未启用|签到功能已关闭|check-in (?:feature )?is not enabled/i;
-
 function failureMessage(response: Response, body: string, auth: AccountAuth) {
   const parsed = payload.safeParse(parseJson(body)).data;
   const detail =
     parsed?.message ??
     parsed?.message_key ??
     `HTTP ${response.status}` +
-      (body ? `：${body.replace(/\s+/g, " ").trim().slice(0, 200)}` : "");
-  const safe = auth.access_token
-    ? detail.replaceAll(auth.access_token, "[已隐藏]")
-    : detail;
-  return safe.slice(0, 300);
+      (body ? `：${body}` : "");
+  return redactUpstream(detail, auth.request_headers, auth.access_token).replace(/\s+/g, " ").trim().slice(0, 300);
 }
 
 export async function checkinSnapshot(auth: AccountAuth) {
   try {
     const { stats: result } = stats.parse(
-      await newApi(auth.origin, "/api/user/checkin", auth),
+      await newApi(auth, "/api/user/checkin"),
     );
     return {
       state: result.checked_in_today
@@ -72,7 +68,7 @@ export async function checkinSnapshot(auth: AccountAuth) {
   } catch (error) {
     if (
       error instanceof UpstreamError &&
-      (error.status === 404 || disabled.test(error.message))
+      (error.status === 404 || error.code === "checkin_disabled")
     )
       return { state: "disabled" as const };
     return null;
@@ -87,7 +83,7 @@ export function classifyCheckin(
   const message = parsed?.message_key ?? parsed?.message ?? "";
   if (
     response.status === 404 ||
-    (response.ok && parsed?.success === false && disabled.test(message))
+    (response.ok && parsed?.success === false && checkinDisabled.test(message))
   )
     return "disabled";
   if (
@@ -117,7 +113,7 @@ export type CheckinResult = {
 export async function directCheckin(auth: AccountAuth): Promise<CheckinResult> {
   try {
     const { response, body } = await upstream(
-      auth.origin,
+      auth,
       "/api/user/checkin",
       {
         method: "POST",
@@ -146,7 +142,7 @@ export async function directCheckin(auth: AccountAuth): Promise<CheckinResult> {
   } catch (error) {
     return {
       state: "failed" as const,
-      message: error instanceof Error ? error.message.slice(0, 300) : "未知错误",
+      message: error instanceof Error ? redactUpstream(error.message, auth.request_headers, auth.access_token).slice(0, 300) : "未知错误",
     };
   }
 }

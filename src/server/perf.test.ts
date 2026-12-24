@@ -1,5 +1,24 @@
-import { expect, it } from "vitest";
-import { rowPerf } from "./perf.ts";
+import { expect, it, vi } from "vitest";
+import { fetchPerf, rowPerf } from "./perf.ts";
+
+it("keeps site overrides while dropping account credentials on the anonymous retry", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ success: true, data: { models: [] } }));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const origin = "https://new-api.example";
+    await expect(fetchPerf({ origin, request_headers: { "X-Site": "test" } }, {
+      user_id: "12", access_token: "pat",
+    })).resolves.toMatchObject({ state: "ok" });
+    expect(fetch.mock.calls.map(([, init]) => {
+      const headers = new Headers(init?.headers);
+      return [headers.get("x-site"), headers.get("authorization"), headers.get("new-api-user")];
+    })).toEqual([["test", "Bearer pat", "12"], ["test", null, null]]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it("projects recent hours and preserves gaps", () => {
   const row = rowPerf(
