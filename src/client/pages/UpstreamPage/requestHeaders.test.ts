@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { api } from "../../lib/api";
 import { ResourceDialog } from "./ResourceDialog";
 import { validateDraft } from "./headerDraft";
+import type { Row } from "./usePage";
 
 vi.mock("../../lib/api", () => ({ api: vi.fn() }));
 
@@ -24,14 +25,14 @@ const change = (field: HTMLInputElement | HTMLTextAreaElement, value: string) =>
   field.dispatchEvent(new Event("input", { bubbles: true }));
 });
 
-async function open(edit = true) {
+async function open(site?: Row) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   const saved = vi.fn();
   await act(async () => root.render(createElement(ResourceDialog, {
-    isOpen: true, edit: { path: "sites", row: edit ? row : undefined }, saved, close: vi.fn(), loadGroups: vi.fn(),
+    isOpen: true, edit: { path: "sites", row: site }, saved, close: vi.fn(), loadGroups: vi.fn(),
   })));
   return { saved, async close() {
     await act(async () => root.unmount());
@@ -47,14 +48,14 @@ afterEach(() => {
 it("creates a site directly from JSON and locks the draft while saving", async () => {
   let finish!: () => void;
   request.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ id: row.id }); }));
-  const dialog = await open(false);
+  const dialog = await open();
   try {
     await change(document.querySelector<HTMLInputElement>('form input[type="url"]')!, origin);
     expect(button("高级设置").getAttribute("aria-expanded")).toBe("false");
     await click("高级设置");
     expect(button("高级设置").getAttribute("aria-expanded")).toBe("true");
     expect(headerSwitch().checked).toBe(false);
-    expect(document.querySelector('form p[class*="py-1"]')).toBeNull();
+    expect(document.querySelector('form section[aria-label="请求头覆盖"] p')).toBeNull();
     await toggleHeaders();
     await click("JSON");
     expect(json().value).toBe("{}");
@@ -73,14 +74,17 @@ it("creates a site directly from JSON and locks the draft while saving", async (
   }
 });
 
-it("loads site headers, edits and formats both ways, and probes and saves the same draft", async () => {
-  request.mockResolvedValueOnce({ origin, request_headers: { "X-Site": "old" }, request_headers_enabled: true })
-    .mockResolvedValueOnce({ siteType: "new_api", name: "Detected" })
+it("uses the site list row immediately, edits both ways, and probes and saves the same draft", async () => {
+  request.mockResolvedValueOnce({ siteType: "new_api", name: "Detected" })
     .mockResolvedValueOnce({ id: row.id });
-  const dialog = await open();
+  const dialog = await open({ ...row, request_headers: { "X-Site": "old" }, request_headers_enabled: true });
   try {
     expect(button("高级设置").getAttribute("aria-expanded")).toBe("false");
+    expect(button("高级设置").textContent).toContain("请求头覆盖已启用");
+    expect(button("保存").disabled).toBe(false);
+    expect(button("自动识别").disabled).toBe(false);
     await click("高级设置");
+    expect(request).not.toHaveBeenCalled();
     expect(headerSwitch().checked).toBe(true);
     expect(inputs("请求头值")[0].value).toBe("old");
     expect(button("JSON").compareDocumentPosition(button("添加请求头")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -116,9 +120,10 @@ it("loads site headers, edits and formats both ways, and probes and saves the sa
     await click("自动识别");
     await click("保存");
     expect(dialog.saved).toHaveBeenCalledExactlyOnceWith({ id: row.id });
-    expect(request.mock.calls.slice(1).map(([path, options]) => [path, options?.method, JSON.parse(String(options?.body))])).toEqual([
+    expect(request.mock.calls.map(([path, options]) => [path, options?.method, JSON.parse(String(options?.body))])).toEqual([
       ["/sites/probe-name", "POST", { origin, requestHeaders }],
-      ["/sites/42", "PATCH", { origin, name: "Detected", siteType: "new_api", remark: null, requestHeaders, requestHeadersEnabled: true }],
+      ["/sites/42", "PATCH", { origin, expectedOrigin: origin, name: "Detected", siteType: "new_api", remark: null,
+        requestHeaders, requestHeadersEnabled: true }],
     ]);
   } finally {
     await dialog.close();
@@ -127,11 +132,11 @@ it("loads site headers, edits and formats both ways, and probes and saves the sa
 
 it("keeps disabled headers across edits and collapsing without sending them for site detection", async () => {
   const headers = { Authorization: "Bearer example" };
-  request.mockResolvedValueOnce({ origin, request_headers: headers, request_headers_enabled: false })
-    .mockResolvedValueOnce({ name: "Detected" }).mockResolvedValueOnce({ id: row.id });
-  const dialog = await open();
+  request.mockResolvedValueOnce({ name: "Detected" }).mockResolvedValueOnce({ id: row.id });
+  const dialog = await open({ ...row, request_headers: headers, request_headers_enabled: false });
   try {
     await click("高级设置");
+    expect(request).not.toHaveBeenCalled();
     expect(headerSwitch().checked).toBe(false);
     expect(inputs("请求头值")[0].value).toBe(headers.Authorization);
     await toggleHeaders();
@@ -147,9 +152,9 @@ it("keeps disabled headers across edits and collapsing without sending them for 
     await click("高级设置");
     expect(button("高级设置").textContent).toContain("请求头覆盖已关闭");
     await click("保存");
-    expect(request.mock.calls.slice(1).map(([path, options]) => [path, JSON.parse(String(options?.body))])).toEqual([
+    expect(request.mock.calls.map(([path, options]) => [path, JSON.parse(String(options?.body))])).toEqual([
       ["/sites/probe-name", { origin }],
-      ["/sites/42", { origin, name: "Detected", siteType: "new_api", remark: null,
+      ["/sites/42", { origin, expectedOrigin: origin, name: "Detected", siteType: "new_api", remark: null,
         requestHeaders: { Authorization: "Bearer edited" }, requestHeadersEnabled: false }],
     ]);
   } finally {
@@ -158,9 +163,8 @@ it("keeps disabled headers across edits and collapsing without sending them for 
 });
 
 it("requires confirmation before using saved headers at a new origin and can remove them instead", async () => {
-  request.mockResolvedValueOnce({ origin, request_headers: { Authorization: "Bearer example" }, request_headers_enabled: true })
-    .mockResolvedValue({ id: row.id });
-  const dialog = await open();
+  request.mockResolvedValue({ id: row.id });
+  const dialog = await open({ ...row, request_headers: { Authorization: "Bearer example" }, request_headers_enabled: true });
   try {
     const url = document.querySelector<HTMLInputElement>('form input[type="url"]')!;
     await change(url, "https://new.example/path");
@@ -181,25 +185,40 @@ it("requires confirmation before using saved headers at a new origin and can rem
     expect(button("自动识别").disabled).toBe(true);
     await click("删除请求头");
     await click("保存");
-    expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toMatchObject({ origin: url.value, requestHeaders: {} });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toMatchObject({ origin: url.value, expectedOrigin: origin, requestHeaders: {} });
   } finally {
     await dialog.close();
   }
 });
 
-it("keeps save and detection disabled when loading or after a failed detail request", async () => {
-  let reject!: (error: Error) => void;
-  request.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
-  const dialog = await open();
+it("saves a name change without writing back unchanged headers from the list", async () => {
+  request.mockResolvedValueOnce({ id: row.id });
+  const dialog = await open({ ...row, request_headers: { "X-Site": "stored" }, request_headers_enabled: false });
   try {
-    expect(button("保存").disabled).toBe(true);
-    expect(button("自动识别").disabled).toBe(true);
-    await act(async () => reject(new Error("加载失败")));
-    expect(document.querySelector('form [role="alert"]')?.textContent).toBe("加载失败");
+    await change(document.querySelector<HTMLInputElement>('form input[type="text"]')!, "Renamed");
+    await click("保存");
+    expect(request).toHaveBeenCalledExactlyOnceWith("/sites/42", { method: "PATCH", body: expect.any(String) });
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual({
+      origin, expectedOrigin: origin, name: "Renamed", siteType: "new_api", remark: null,
+    });
+  } finally {
+    await dialog.close();
+  }
+});
+
+it.each<Row>([
+  row,
+  { ...row, request_headers: {} },
+  { ...row, request_headers: { "bad name": "value" }, request_headers_enabled: false },
+])("blocks saving or probing invalid site header settings (case %#)", async site => {
+  const dialog = await open(site);
+  try {
+    expect(document.querySelector('form [role="alert"]')?.textContent).toContain("站点请求头配置无效");
     expect(button("保存").disabled).toBe(true);
     expect(button("自动识别").disabled).toBe(true);
     await act(async () => document.querySelector("form")!.requestSubmit());
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).not.toHaveBeenCalled();
     expect(dialog.saved).not.toHaveBeenCalled();
   } finally {
     await dialog.close();

@@ -100,6 +100,9 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
   it("uses the site's overrides for enrollment, renewal, Key operations and model sync, then clears them", async () => {
     const requestHeaders = { "X-Site": "synthetic-header", "User-Agent": "custom-client" };
     expect(await api("/sites/1")).toMatchObject({ request_headers: {}, request_headers_enabled: false });
+    expect((await api("/sites?includeRequestHeaders=true")).items[0]).toMatchObject({
+      id: "1", request_headers: {}, request_headers_enabled: false,
+    });
     fetch.mockClear();
     await api("/sites/1", "PATCH", { requestHeaders });
     await withSite("1", async () => {});
@@ -110,7 +113,12 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     expect(await api("/sites/1")).toMatchObject({ request_headers: requestHeaders, request_headers_enabled: true });
     expect(await api("/sites/1?summary=true")).not.toHaveProperty("request_headers");
     expect(await api("/sites/1?summary=true")).not.toHaveProperty("request_headers_enabled");
-    expect((await api("/sites")).items[0]).not.toHaveProperty("request_headers");
+    const summary = (await api("/sites?siteQ=synthetic")).items[0];
+    expect(summary).not.toHaveProperty("request_headers");
+    expect(summary).not.toHaveProperty("request_headers_enabled");
+    expect((await api("/sites?siteQ=synthetic&includeRequestHeaders=true")).items[0]).toMatchObject({
+      id: "1", origin, request_headers: requestHeaders, request_headers_enabled: true,
+    });
     await api("/sites/1", "PATCH", { origin: "https://other.example" }, 409);
     await enroll();
     await db()`update public.accounts set access_token_expires_at=now()`;
@@ -152,6 +160,12 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     await withSite("1", async () => {});
     expect(await api("/sites/1")).toMatchObject({ request_headers: requestHeaders, request_headers_enabled: false });
     await enroll();
+    expect((await api("/sites?accountQ=Test&includeRequestHeaders=true")).items[0]).toMatchObject({
+      id: "1", origin, request_headers: requestHeaders, request_headers_enabled: false,
+    });
+    const account = (await api("/accounts?includeRequestHeaders=true")).items[0];
+    expect(account).not.toHaveProperty("request_headers");
+    expect(account).not.toHaveProperty("request_headers_enabled");
     await db()`update public.accounts set access_token_expires_at=now()`;
     await api("/accounts/1/groups");
     expect(rotations).toBe(2);
@@ -423,6 +437,17 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     await api("/accounts", "POST", { siteId: site.id, siteOrigin: site.origin, refreshToken: "rt-0" }, 409);
     expect(fetch).not.toHaveBeenCalled();
     expect((await api("/accounts")).totalCount).toBe(0);
+  });
+
+  it("rejects edits from a site list row whose origin has since changed", async () => {
+    const [site] = (await api("/sites?includeRequestHeaders=true")).items;
+    const updatedOrigin = "https://other.example";
+    await api("/sites/1", "PATCH", { origin: updatedOrigin, expectedOrigin: site.origin });
+    await withSite("1", async () => {});
+    fetch.mockClear();
+    await api("/sites/1", "PATCH", { origin: site.origin, expectedOrigin: site.origin, requestHeaders: { "X-Site": "old" } }, 409);
+    expect(await api("/sites/1")).toMatchObject({ origin: updatedOrigin, request_headers: {} });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("rejects a New API credential update based on a stale account version", async () => {

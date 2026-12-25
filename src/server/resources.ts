@@ -94,6 +94,7 @@ const modelPatch = z.object({
 const pageQuery = z.object({
   pageIndex: z.coerce.number().int().min(1).max(1_000_000).default(1),
   pageSize: z.coerce.number().int().min(1).max(50).default(50),
+  includeRequestHeaders: z.enum(["true", "false"]).optional(),
   siteId: id.optional(),
   accountId: id.optional(),
   apiKeyId: id.optional(),
@@ -378,8 +379,10 @@ for (const [index, route] of names.entries()) {
     const q = pageQuery.parse(c.req.query());
     const db = database();
     const aliases = ["s", "a", "k", "u"];
+    // The userscript also searches sites, but only the admin editor needs the stored overrides.
+    const siteHeaders = q.includeRequestHeaders === "true" ? db`,s.request_headers,s.request_headers_enabled` : db``;
     const columns = [
-      db`s.id,s.name,s.origin,s.site_type,s.enabled,s.status,s.remark`,
+      db`s.id,s.name,s.origin,s.site_type,s.enabled,s.status,s.remark${siteHeaders}`,
       db`a.id,a.site_id,s.site_type,a.user_id,a.name,a.enabled,a.status,a.auth_error,a.quota,a.used_quota,a.checkin_status,a.checkin_date,a.checkin_quota,
         coalesce(a.checkin_status='checked' and a.checkin_date=${today()},false) as checked_today,
         (select message from public.system_task_logs where account_id=a.id and task_type='account_checkin' order by id desc limit 1) as checkin_message,
@@ -493,7 +496,7 @@ resources.post("/sites/:id/health-check", async (c) => {
 });
 resources.patch("/sites/:id", async (c) => {
   const siteId = id.parse(c.req.param("id"));
-  const form = siteForm.partial().parse(await json(c.req.raw));
+  const form = siteForm.partial().extend({ expectedOrigin: originInput.optional() }).parse(await json(c.req.raw));
   const db = database();
   const changes = {
     origin: form.origin,
@@ -509,6 +512,7 @@ resources.patch("/sites/:id", async (c) => {
       const [locked] =
         await tx`select id,origin,site_type,request_headers <> '{}'::jsonb as has_headers from public.sites where id=${siteId} for update`;
       if (!locked) throw new Missing("站点不存在");
+      if (form.expectedOrigin && form.expectedOrigin !== locked.origin) throw new Conflict("站点地址已变更，请刷新列表后重试");
       if (form.origin && form.origin !== locked.origin) {
         const [account] = await tx`select id from public.accounts where site_id=${siteId} limit 1`;
         if (account) throw new Conflict("该站点已有账号，不能直接更改 Origin");

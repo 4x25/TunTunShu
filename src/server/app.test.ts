@@ -54,8 +54,9 @@ test("管理模型接口优先于网关端点匹配，整个 /api 命名空间�
   expect(upstreamFetch).not.toHaveBeenCalled();
 });
 
-test("站点详情需要管理鉴权，非法请求头在读写数据库或访问上游前被拒绝", async () => {
+test("站点列表和详情需要管理鉴权，非法请求头在读写数据库或访问上游前被拒绝", async () => {
   const server = app();
+  expect((await server.request("/api/sites?includeRequestHeaders=true")).status).toBe(401);
   expect((await server.request("/api/sites/1")).status).toBe(401);
   const headers = { Authorization: "Bearer test-admin", "Content-Type": "application/json" };
   for (const requestHeaders of [null, [], { "X-Key": 1 }, { "bad name": "v" }, { X: "a", x: "b" },

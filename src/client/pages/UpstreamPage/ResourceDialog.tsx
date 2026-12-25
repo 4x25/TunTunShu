@@ -52,10 +52,14 @@ export function ResourceDialog({
   const [accountOrigin, setAccountOrigin] = useState(edit.row?.site_origin);
   const [remark, setRemark] = useState(edit.row?.remark ?? "");
   const isSite = edit.path === "sites";
-  const [headerDraft, setHeaderDraft] = useState<HeaderDraft | undefined>(isSite && edit.row ? undefined : []);
-  const [requestHeadersEnabled, setRequestHeadersEnabled] = useState(false);
+  const [headerDraft, setHeaderDraft] = useState<HeaderDraft | null>(() => {
+    if (!isSite || !edit.row) return [];
+    const { headers } = validateRequestHeaders(edit.row.request_headers);
+    return headers && typeof edit.row.request_headers_enabled === "boolean" ? headerRows(headers) : null;
+  });
+  const [requestHeadersEnabled, setRequestHeadersEnabled] = useState(edit.row?.request_headers_enabled === true);
   const [confirmedOrigin, setConfirmedOrigin] = useState<string>();
-  const headerValidation = isSite && headerDraft !== undefined ? validateDraft(headerDraft) : undefined;
+  const headerValidation = isSite && headerDraft !== null ? validateDraft(headerDraft) : undefined;
   const requestHeaders = headerValidation?.headers;
   const hasHeaders = requestHeaders && Object.keys(requestHeaders).length > 0;
   const siteOrigin = isSite ? parseSiteOrigin(origin) : undefined;
@@ -63,7 +67,7 @@ export function ResourceDialog({
     ? siteOrigin : undefined;
   const [userId, setUserId] = useState(edit.row?.user_id ?? "");
   const [accessToken, setAccessToken] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(headerDraft === null ? "站点请求头配置无效，请刷新后重试" : "");
   const [busy, setBusy] = useState(false);
   const endpoint = `/${edit.path}${edit.row ? `/${edit.row.id}` : ""}`;
   const isKey = edit.path === "api-keys";
@@ -81,28 +85,16 @@ export function ResourceDialog({
     accessToken.trim() !== "" &&
     !isScopedAccessToken(accessToken);
 
-  useEffect(() => {
-    if (!isSite || !edit.row || !isOpen) return;
-    const controller = new AbortController();
-    void api<{ origin: string; request_headers: unknown; request_headers_enabled: boolean }>(endpoint, { signal: controller.signal })
-      .then(site => {
-        if (controller.signal.aborted) return;
-        if (site.origin !== edit.row?.origin) throw new Error("站点地址已变更，请刷新列表后重试");
-        const { headers } = validateRequestHeaders(site.request_headers);
-        if (!headers || typeof site.request_headers_enabled !== "boolean") throw new Error("站点请求头配置无效，请刷新后重试");
-        setRequestHeadersEnabled(site.request_headers_enabled);
-        setHeaderDraft(headerRows(headers));
-      })
-      .catch(cause => {
-        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "加载站点配置失败");
-      });
-    return () => controller.abort();
-  }, [isSite, edit.row, endpoint, isOpen]);
-
   function headersPayload() {
     if (!requestHeaders) throw new Error("请检查站点请求头配置");
     // A new entry may resolve to an existing site. Only an explicit edit can clear its headers.
     if (!edit.row && !hasHeaders) return requestHeadersEnabled ? { requestHeadersEnabled } : {};
+    // Editing a name or remark must not write a cached copy over newer overrides.
+    if (
+      edit.row && siteOrigin === edit.row.origin &&
+      requestHeadersEnabled === edit.row.request_headers_enabled &&
+      JSON.stringify(requestHeaders) === JSON.stringify(edit.row.request_headers)
+    ) return {};
     return { requestHeaders, requestHeadersEnabled };
   }
 
@@ -148,7 +140,7 @@ export function ResourceDialog({
   }, [accountId, edit.row, endpoint, isKey, isOpen, loadGroups]);
 
   const canProbe = !busy && (!isAccount || !!siteType) && (!isSite || (
-    !!siteOrigin && headerDraft !== undefined && (!requestHeadersEnabled || !!requestHeaders) &&
+    !!siteOrigin && headerDraft !== null && (!requestHeadersEnabled || !!requestHeaders) &&
     (!changedOrigin || confirmedOrigin === changedOrigin)
   ));
   const canSave = canProbe && (!isKey || !!selectedGroup) && (!isSite || !!requestHeaders);
@@ -170,7 +162,14 @@ export function ResourceDialog({
     return handle(async () => {
       const body =
         edit.path === "sites"
-          ? { name: name.trim() || null, origin: siteOrigin, siteType, remark: remark || null, ...headersPayload() }
+          ? {
+              name: name.trim() || null,
+              origin: siteOrigin,
+              expectedOrigin: edit.row?.origin,
+              siteType,
+              remark: remark || null,
+              ...headersPayload(),
+            }
           : edit.path === "accounts"
             ? {
                 name: name.trim() || null,
@@ -391,7 +390,7 @@ export function ResourceDialog({
                         </Accordion.Heading>
                         <Accordion.Panel>
                           <Accordion.Body className="px-1 pb-1">
-                            {headerDraft !== undefined && headerValidation && (
+                            {headerDraft !== null && headerValidation && (
                               <RequestHeaderEditor draft={headerDraft} validation={headerValidation} disabled={busy}
                                 enabled={requestHeadersEnabled} onEnabledChange={setRequestHeadersEnabled} onChange={setHeaderDraft} />
                             )}
@@ -399,7 +398,6 @@ export function ResourceDialog({
                         </Accordion.Panel>
                       </Accordion.Item>
                     </Accordion>
-                    {headerDraft === undefined && !error && <p role="status">正在加载请求头…</p>}
                   </>
                 )}
                 {error && (

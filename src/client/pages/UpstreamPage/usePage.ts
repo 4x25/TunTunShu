@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useInfiniteScroll } from "ahooks";
 import { api } from "../../lib/api";
+import type { RequestHeaders } from "../../../shared/request-headers";
 import type { SiteType } from "../../../shared/upstream";
 
 export interface Row {
@@ -10,6 +11,8 @@ export interface Row {
   status: string;
   origin?: string;
   remark?: string;
+  request_headers?: RequestHeaders;
+  request_headers_enabled?: boolean;
   site_id?: string;
   site_type?: SiteType;
   site_origin?: string;
@@ -73,6 +76,7 @@ export function usePage(
       const cached = previous ? undefined : currentSnapshot.current;
       active.background = !!cached;
       const params = new URLSearchParams(query);
+      if (path === "sites") params.set("includeRequestHeaders", "true");
       let index = (previous?.pageIndex ?? 0) + 1;
       const list: Row[] = [];
       let result: Page;

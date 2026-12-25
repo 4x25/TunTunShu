@@ -42,7 +42,7 @@ it("keeps rapid typing local and commits the full search after a pause", async (
     expect(api).not.toHaveBeenCalled();
     await act(async () => vi.advanceTimersByTimeAsync(250));
     expect(router.state.location.search).toBe("?siteQ=asd&accountQ=test");
-    expect(api).toHaveBeenCalledWith("/sites?siteQ=asd&accountQ=test&pageIndex=1", expect.anything());
+    expect(api).toHaveBeenCalledWith("/sites?siteQ=asd&accountQ=test&includeRequestHeaders=true&pageIndex=1", expect.anything());
 
     await act(async () => type("站点", "pending"));
     const clear = [...container.querySelectorAll("button")].find((button) => button.textContent === "清除筛选")!;
