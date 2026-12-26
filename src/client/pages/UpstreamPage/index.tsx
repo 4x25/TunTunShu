@@ -689,6 +689,7 @@ function ResourceColumn({
                 data-resource-name={row.name}
                 data-site-id={row.site_id}
                 data-site-name={row.site_name}
+                data-site-type={row.site_type}
                 data-account-id={row.account_id}
                 data-account-name={row.account_name}
                 data-api-key-id={row.api_key_id}

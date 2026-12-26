@@ -389,8 +389,8 @@ for (const [index, route] of names.entries()) {
         s.name as site_name,s.origin as site_origin,
         case when s.site_type='sub2api' then 'false'::jsonb else s.status_data->'checkin_enabled' end as site_checkin_enabled,
         case when s.site_type='sub2api' then to_jsonb(${sub.quotaPerUnit}::int) else s.status_data->'quota_per_unit' end as quota_per_unit`,
-      db`k.id,k.account_id,a.name as account_name,a.site_id,s.name as site_name,k.name,k.status,k.upstream_status,coalesce(k.upstream_status=1,false) as enabled,case when length(k.key)>12 then left(k.key,4)||'…'||right(k.key,4) else '••••' end as masked_key`,
-      db`u.*,k.name as api_key_name,k.account_id,a.name as account_name,a.site_id,s.name as site_name,m.name as mapped_name,s.id as perf_site_id`,
+      db`k.id,k.account_id,a.name as account_name,a.site_id,s.name as site_name,s.site_type,k.name,k.status,k.upstream_status,coalesce(k.upstream_status=1,false) as enabled,case when length(k.key)>12 then left(k.key,4)||'…'||right(k.key,4) else '••••' end as masked_key`,
+      db`u.*,k.name as api_key_name,k.account_id,a.name as account_name,a.site_id,s.name as site_name,s.site_type,m.name as mapped_name,s.id as perf_site_id`,
     ];
     const joins = [
       db``,

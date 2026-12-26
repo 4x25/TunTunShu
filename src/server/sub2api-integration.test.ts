@@ -121,6 +121,7 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     });
     await api("/sites/1", "PATCH", { origin: "https://other.example" }, 409);
     await enroll();
+    expect((await api("/api-keys")).items[0].site_type).toBe("sub2api");
     await db()`update public.accounts set access_token_expires_at=now()`;
     await api("/accounts/1/groups");
     fetch.mockResolvedValueOnce(Response.json({

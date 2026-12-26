@@ -207,6 +207,22 @@ it("saves a name change without writing back unchanged headers from the list", a
   }
 });
 
+it.each([false, true])("updates just the switch when the stored headers are unchanged (enabled=%s)", async enabled => {
+  request.mockResolvedValueOnce({ id: row.id });
+  const dialog = await open({ ...row, request_headers: { "X-Site": "stored" }, request_headers_enabled: enabled });
+  try {
+    await click("高级设置");
+    await toggleHeaders();
+    await click("保存");
+    expect(request).toHaveBeenCalledExactlyOnceWith("/sites/42", { method: "PATCH", body: expect.any(String) });
+    const body = JSON.parse(String(request.mock.calls[0][1]?.body));
+    expect(body.requestHeadersEnabled).toBe(!enabled);
+    expect(body).not.toHaveProperty("requestHeaders");
+  } finally {
+    await dialog.close();
+  }
+});
+
 it.each<Row>([
   row,
   { ...row, request_headers: {} },

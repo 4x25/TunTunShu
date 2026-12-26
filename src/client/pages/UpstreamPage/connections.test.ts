@@ -253,6 +253,22 @@ it("adds a locate button only to the lower three columns", async () => {
   expect(resource("accounts", "20").querySelector("[data-locate]")).not.toBeNull();
 });
 
+it.each(["new_api", "sub2api"] as const)(
+  "shows the %s icon before an offscreen associated site name",
+  async (siteType) => {
+    lists.accounts[0] = { ...lists.accounts[0], site_type: siteType };
+    positions.set(`sites/${siteId}`, 0);
+    await render();
+    await hover("accounts", "20");
+    const marker = container.querySelector(`[data-connection-label="sites/${siteId}"]`)!;
+    const icon = marker.querySelector(`[data-site-type="${siteType}"]`)!;
+    const name = marker.querySelector(".truncate")!;
+    expect(icon).not.toBeNull();
+    expect(name.textContent).toBe("同名站点 · 上方");
+    expect(icon.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  },
+);
+
 it.each([
   ["new_api", "New API"],
   ["sub2api", "Sub2API"],

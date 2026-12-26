@@ -7,6 +7,8 @@ import {
   useState,
 } from "react";
 import { toast } from "@heroui/react";
+import { NewAPI, Sub2API } from "@lobehub/icons";
+import type { SiteType } from "../../../shared/upstream";
 import {
   ancestorsOf,
   LocateContext,
@@ -22,7 +24,8 @@ const resources = [
   { path: "upstream-models", title: "上游模型", id: "upstreamModelId", name: "upstreamModelName" },
 ];
 type Anchor = { left: number; right: number; y: number; atEdge?: boolean };
-type Marker = { id: string; text: string; left: number; top: number; width: number };
+type Marker = { id: string; text: string; siteType?: SiteType; left: number; top: number; width: number };
+const siteIcons = { new_api: NewAPI.Color, sub2api: Sub2API.Color };
 
 export function ResourceConnections({ children }: { children: ReactNode }) {
   const container = useRef<HTMLDivElement>(null);
@@ -242,6 +245,9 @@ export function ResourceConnections({ children }: { children: ReactNode }) {
             nextMarkers.push({
               id: `${resource.path}/${id}`,
               text: hiddenColumn ? `${resource.title}：${name} · 左侧` : `${name} · ${position}`,
+              siteType: resource.path === "sites" && (source.dataset.siteType === "new_api" || source.dataset.siteType === "sub2api")
+                ? source.dataset.siteType
+                : undefined,
               left: hiddenColumn ? 24 : left - bounds.left + 8,
               top: y - bounds.top - 13,
               width: hiddenColumn ? Math.max(0, Math.min(240, bounds.width - 32)) : Math.max(0, right - left - 16),
@@ -326,7 +332,7 @@ export function ResourceConnections({ children }: { children: ReactNode }) {
       subtree: true,
       attributes: true,
       attributeFilter: [
-        "data-resource-id", "data-resource-name", "data-site-id", "data-site-name",
+        "data-resource-id", "data-resource-name", "data-site-id", "data-site-name", "data-site-type",
         "data-account-id", "data-account-name", "data-api-key-id", "data-api-key-name",
       ],
     });
@@ -360,16 +366,20 @@ export function ResourceConnections({ children }: { children: ReactNode }) {
         {children}
         <canvas ref={canvas} aria-hidden="true" className="pointer-events-none absolute inset-0 z-20 h-full w-full" />
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
-          {markers.map((marker) => (
-            <span
-              key={marker.id}
-              data-connection-label={marker.id}
-              className="absolute truncate rounded-md border border-accent/50 bg-surface px-2 py-1 text-xs text-accent shadow-sm"
-              style={{ left: marker.left, top: marker.top, maxWidth: marker.width }}
-            >
-              {marker.text}
-            </span>
-          ))}
+          {markers.map((marker) => {
+            const SiteIcon = marker.siteType ? siteIcons[marker.siteType] : undefined;
+            return (
+              <span
+                key={marker.id}
+                data-connection-label={marker.id}
+                className="absolute inline-flex max-w-full items-center gap-1 truncate rounded-md border border-accent/50 bg-surface px-2 py-1 text-xs text-accent shadow-sm"
+                style={{ left: marker.left, top: marker.top, maxWidth: marker.width }}
+              >
+                {SiteIcon && <SiteIcon size={14} aria-hidden="true" data-site-type={marker.siteType} className="shrink-0" />}
+                <span className="truncate">{marker.text}</span>
+              </span>
+            );
+          })}
         </div>
       </div>
     </LocateContext.Provider>

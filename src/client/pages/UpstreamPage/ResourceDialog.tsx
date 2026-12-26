@@ -89,12 +89,13 @@ export function ResourceDialog({
     if (!requestHeaders) throw new Error("请检查站点请求头配置");
     // A new entry may resolve to an existing site. Only an explicit edit can clear its headers.
     if (!edit.row && !hasHeaders) return requestHeadersEnabled ? { requestHeadersEnabled } : {};
-    // Editing a name or remark must not write a cached copy over newer overrides.
+    // Keep newer server-side values when only the switch or other site fields changed.
     if (
       edit.row && siteOrigin === edit.row.origin &&
-      requestHeadersEnabled === edit.row.request_headers_enabled &&
       JSON.stringify(requestHeaders) === JSON.stringify(edit.row.request_headers)
-    ) return {};
+    ) {
+      return requestHeadersEnabled === edit.row.request_headers_enabled ? {} : { requestHeadersEnabled };
+    }
     return { requestHeaders, requestHeadersEnabled };
   }
 
