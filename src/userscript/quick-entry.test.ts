@@ -31,7 +31,7 @@ it("creates Sub2API keys, saves the site and account, and stays on the current p
     const url = new URL(String(input), location.origin);
     if (url.pathname === "/api/status") return Response.json({ success: false });
     if (url.pathname === "/api/v1/settings/public")
-      return ok({ site_name: "Sub", version: "2" });
+      return ok({ site_name: "Sub", site_subtitle: "Sub site", api_base_url: "https://sub.example" });
     if (url.pathname === "/api/v1/auth/me") return ok(user);
     if (url.pathname === "/api/v1/groups/available")
       return ok([

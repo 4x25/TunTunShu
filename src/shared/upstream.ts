@@ -33,9 +33,16 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 export function subSettings(value: unknown) {
   const data = record(value);
-  if (typeof data?.site_name !== "string" || typeof data.version !== "string")
+  // These branding/base URL fields are shared by Sub2API releases and its forks;
+  // version is intentionally not part of protocol detection.
+  if (
+    typeof data?.site_name !== "string" ||
+    typeof data.site_subtitle !== "string" ||
+    typeof data.api_base_url !== "string"
+  )
     return null;
-  return { system_name: data.site_name.trim(), version: data.version };
+  const systemName = data.site_name.trim();
+  return systemName ? { system_name: systemName } : null;
 }
 
 // The form and the userscript both infer the protocol and display name from one probe.

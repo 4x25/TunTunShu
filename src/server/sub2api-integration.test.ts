@@ -49,7 +49,8 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
       const body = options?.body ? JSON.parse(String(options.body)) : undefined;
       const method = options?.method ?? "GET";
       if (path === "/health") return Response.json({ status: "ok" });
-      if (path === "/api/v1/settings/public") return ok({ site_name: "Sub", version: "1" });
+      if (path === "/api/v1/settings/public")
+        return ok({ site_name: "Sub", site_subtitle: "Sub site", api_base_url: "https://sub.example" });
       if (path === "/api/v1/auth/refresh") {
         if (body.refresh_token !== `rt-${rotations}`) return Response.json({ code: 401 }, { status: 401 });
         return ok(pair(++rotations));

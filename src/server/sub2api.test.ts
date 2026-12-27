@@ -24,10 +24,22 @@ it("recognizes both protocols from their public settings and ignores fallback HT
   const read = vi.fn()
     .mockResolvedValueOnce({ success: true, data: { system_name: "New", version: "1" } })
     .mockResolvedValueOnce(null)
-    .mockResolvedValueOnce({ code: 0, data: { site_name: "Sub", version: "2" } });
+    .mockResolvedValueOnce({ code: 0, data: {
+      site_name: "Sub", site_subtitle: "Sub site", api_base_url: "https://sub.example",
+    } });
   await expect(identifySite(read)).resolves.toEqual({ siteType: "new_api", name: "New" });
   await expect(identifySite(read)).resolves.toEqual({ siteType: "sub2api", name: "Sub" });
   expect(read.mock.calls.flat()).toEqual(["/api/status", "/api/status", "/api/v1/settings/public"]);
+  await expect(identifySite(async path => path === "/api/status"
+    ? null
+    : { code: 0, data: {
+      site_name: "Legacy Sub", api_base_url: "https://api.example", site_subtitle: "Legacy",
+    } })).resolves.toEqual({ siteType: "sub2api", name: "Legacy Sub" });
+  await expect(identifySite(async path => path === "/api/status"
+    ? null
+    : { code: 0, data: {
+      site_name: "Incomplete Sub", site_subtitle: "Missing base URL",
+    } })).resolves.toBeNull();
   await expect(identifySite(async () => ({ code: 1, data: { site_name: "Error", version: "1" } }))).resolves.toBeNull();
 });
 
