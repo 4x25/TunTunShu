@@ -130,6 +130,26 @@ test.each([
   expect(script).toContain(`// @downloadURL  ${install}`);
 });
 
+test("本地开发脚本使用独立标识并保留开发更新地址", async () => {
+  const origin = "http://localhost:5173";
+  const install = new URL(scriptUrl(origin, "test-admin"));
+  install.searchParams.set("dev", "1");
+  const response = await app().request(install);
+  expect(response.status).toBe(200);
+  const script = await response.text();
+  expect(script).toContain("// @name         囤囤鼠脚本（本地开发）");
+  expect(script).toContain("// @namespace    tuntunshu.development");
+  expect(script).toContain(`// @updateURL    ${install}`);
+  expect(script).toContain(`// @downloadURL  ${install}`);
+  expect(script).toContain(`"baseUrl":"${origin}"`);
+});
+
+test("远程安装地址拒绝本地开发脚本标识", async () => {
+  const url = new URL(scriptUrl("https://admin.example", "test-admin"));
+  url.searchParams.set("dev", "1");
+  expect((await app().request(url)).status).toBe(404);
+});
+
 test("旧版脚本经 HTTP 反向代理更新时迁移到同主机 HTTPS", async () => {
   const response = await app().request("http://admin.example/tuntunshu.user.js?key=test-admin");
   const script = await response.text();

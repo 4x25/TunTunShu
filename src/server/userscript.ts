@@ -16,11 +16,15 @@ export function userscriptRoute(loadScript: () => Promise<string>) {
     const baseUrl = c.req.query("origin") ?? httpsOrigin;
     if (baseUrl !== requestUrl.origin && baseUrl !== httpsOrigin)
       return c.text("Invalid origin", 400);
+    const devInstall = c.req.query("dev") === "1";
+    if (devInstall && !["localhost", "127.0.0.1", "[::1]"].includes(requestUrl.hostname))
+      return c.notFound();
     const url = scriptUrl(baseUrl, key);
+    if (devInstall) url.searchParams.set("dev", "1");
     const metadata = [
       "// ==UserScript==",
-      "// @name         囤囤鼠脚本",
-      "// @namespace    tuntunshu",
+      `// @name         囤囤鼠脚本${devInstall ? "（本地开发）" : ""}`,
+      `// @namespace    tuntunshu${devInstall ? ".development" : ""}`,
       `// @version      ${scriptVersion}`,
       "// @description  快捷录入 New API 和 Sub2API 站点与账号",
       "// @match        *://*/*",

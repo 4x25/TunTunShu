@@ -20,6 +20,18 @@ it("applies site request headers to Sub2API account requests", async () => {
   expect(headers.get("x-test")).toBe("sub-header");
 });
 
+it("checks Sub2API health using public settings without requiring /health", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(ok({
+    site_name: "Legacy Sub", site_subtitle: "Sub site", api_base_url: "https://sub.example",
+  }));
+  vi.stubGlobal("fetch", fetch);
+  await expect(sub.siteStatus({ origin: auth.origin })).resolves.toEqual({
+    system_name: "Legacy Sub", quota_per_unit: 1_000_000, checkin_enabled: false,
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(new URL(String(fetch.mock.calls[0][0])).pathname).toBe("/api/v1/settings/public");
+});
+
 it("recognizes both protocols from their public settings and ignores fallback HTML", async () => {
   const read = vi.fn()
     .mockResolvedValueOnce({ success: true, data: { system_name: "New", version: "1" } })
@@ -64,6 +76,18 @@ it("requires a successful envelope and never echoes credentials on authenticatio
   await expect(sub.rotate(auth.origin, "synthetic")).rejects.toMatchObject({ code: "unavailable" });
   await expect(sub.rotate(auth.origin, "synthetic")).rejects.toMatchObject({ code: "manual_required" });
   await expect(sub.rotate(auth.origin, "synthetic")).rejects.toMatchObject({ code: "manual_required" });
+});
+
+it("reports IP/UA session binding failures with an actionable code", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(
+    { code: 401, reason: "SESSION_BINDING_MISMATCH" },
+    { status: 401 },
+  )));
+  await expect(sub.rotate(auth.origin, "synthetic")).rejects.toMatchObject({
+    status: 409,
+    code: "session_binding_mismatch",
+    message: expect.stringContaining("会话 IP/UA 不匹配"),
+  });
 });
 
 it.each([{ code: "TOKEN_EXPIRED" }, { code: 401, reason: "TOKEN_EXPIRED" }])(

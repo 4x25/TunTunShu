@@ -37,6 +37,12 @@ async function request(
   if (response.ok && result?.code === 0) return result.data;
   if (path !== refreshPath && response.status === 401 && reason === "TOKEN_EXPIRED")
     throw new UpstreamError(401, "jwt_expired", "上游登录已过期");
+  if (reason === "SESSION_BINDING_MISMATCH")
+    throw new UpstreamError(
+      409,
+      "session_binding_mismatch",
+      "上游检测到会话 IP/UA 不匹配，拒绝囤囤鼠服务端请求。请联系站点管理员检查或关闭会话绑定后重试",
+    );
   // Never echo a response body: an upstream error can contain the submitted token.
   if (response.status === 401 || (path === refreshPath && [400, 403].includes(response.status)) ||
       /CAPTCHA|TURNSTILE|2FA|TOTP|SESSION_BINDING|REFRESH_TOKEN|TOKEN_REVOKED/i.test(reason))
@@ -45,12 +51,9 @@ async function request(
 }
 
 export async function siteStatus(site: SiteRequest) {
-  const [health, value] = await Promise.all([
-    upstream(site, "/health"), request(site, subSettingsPath),
-  ]);
+  const value = await request(site, subSettingsPath);
   const settings = subSettings(value);
-  if (!health.response.ok || !z.object({ status: z.literal("ok") }).safeParse(parseJson(health.body)).success || !settings)
-    throw new Error("上游健康检查或站点信息异常");
+  if (!settings) throw new Error("上游站点信息异常");
   return { ...settings, quota_per_unit: quotaPerUnit, checkin_enabled: false };
 }
 

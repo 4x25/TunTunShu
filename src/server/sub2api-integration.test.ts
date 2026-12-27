@@ -48,7 +48,6 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
       const headers = new Headers(options?.headers);
       const body = options?.body ? JSON.parse(String(options.body)) : undefined;
       const method = options?.method ?? "GET";
-      if (path === "/health") return Response.json({ status: "ok" });
       if (path === "/api/v1/settings/public")
         return ok({ site_name: "Sub", site_subtitle: "Sub site", api_base_url: "https://sub.example" });
       if (path === "/api/v1/auth/refresh") {
@@ -107,7 +106,7 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     fetch.mockClear();
     await api("/sites/1", "PATCH", { requestHeaders });
     await withSite("1", async () => {});
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(1);
     await api("/sites/1", "PATCH", { enabled: false });
     await api("/sites", "POST", { origin, siteType: "sub2api", detectedName: "Quick entry" });
     await withSite("1", async () => {});
@@ -135,7 +134,7 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     await api("/api-keys/1", "PATCH", { enabled: false });
     expect(rotations).toBe(2);
     expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(expect.arrayContaining([
-      "/health", "/api/v1/settings/public", "/api/v1/auth/refresh", "/api/v1/auth/me", "/api/v1/usage/dashboard/stats",
+      "/api/v1/settings/public", "/api/v1/auth/refresh", "/api/v1/auth/me", "/api/v1/usage/dashboard/stats",
       "/api/v1/keys", "/api/v1/groups/available", "/api/v1/keys/20", "/v1/models",
     ]));
     for (const [url, init] of fetch.mock.calls) {
@@ -147,7 +146,7 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     await api("/sites/1", "PATCH", { requestHeaders: {} });
     await withSite("1", async () => {});
     expect((await api("/sites/1")).request_headers).toEqual({});
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(1);
     for (const [, init] of fetch.mock.calls) expect(new Headers(init?.headers).has("x-site")).toBe(false);
   });
 
@@ -184,7 +183,7 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
       await withSite("1", async () => {});
       expect(await api("/sites/1")).toMatchObject({ request_headers: requestHeaders, request_headers_enabled: requestHeadersEnabled });
       expect((await loadModelTarget("1")).requestHeaders).toEqual(requestHeadersEnabled ? requestHeaders : {});
-      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch).toHaveBeenCalledTimes(1);
       for (const [, init] of fetch.mock.calls) {
         const headers = new Headers(init?.headers);
         expect(headers.has("X-Site")).toBe(requestHeadersEnabled);
