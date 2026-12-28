@@ -52,10 +52,6 @@ export async function upstream(
 ) {
   const url = originInput.parse(site.origin) + path;
   const headers = new Headers(init.headers);
-  headers.set(
-    "User-Agent",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36",
-  );
   try {
     const response = await fetch(url, {
       ...init,

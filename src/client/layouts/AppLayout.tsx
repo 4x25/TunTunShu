@@ -16,13 +16,13 @@ export default function AppLayout() {
         <div className="mx-auto flex w-full max-w-[1800px] flex-wrap items-center gap-4 px-4 py-3">
           <RouterLink
             to="/"
-            className="flex w-fit items-center gap-2 text-lg font-semibold"
+            className="mr-auto flex w-fit items-center gap-2 text-lg font-semibold"
             aria-label="囤囤鼠主页"
           >
             <Sparkles width={24} height={24} aria-hidden="true" />
             <span>囤囤鼠</span>
           </RouterLink>
-          <nav aria-label="主导航" className="flex flex-1 gap-2">
+          <nav aria-label="主导航" className="flex flex-1 gap-2 max-sm:order-last max-sm:basis-full max-sm:overflow-x-auto">
             <NavLink
               to="/upstream"
               className={({ isActive }) =>
@@ -30,6 +30,22 @@ export default function AppLayout() {
               }
             >
               上游管理
+            </NavLink>
+            <NavLink
+              to="/browser"
+              className={({ isActive }) =>
+                `button button--sm ${isActive ? "button--secondary" : "button--ghost"}`
+              }
+            >
+              浏览器验证
+            </NavLink>
+            <NavLink
+              to="/logs"
+              className={({ isActive }) =>
+                `button button--sm ${isActive ? "button--secondary" : "button--ghost"}`
+              }
+            >
+              应用日志
             </NavLink>
           </nav>
           <Button

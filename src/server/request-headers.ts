@@ -1,6 +1,9 @@
 import type { Sql, TransactionSql } from "postgres";
 import type { RequestHeaders } from "../shared/request-headers.ts";
 
+export const FIXED_USER_AGENT =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36";
+
 export type SiteRequest = { origin: string; request_headers?: RequestHeaders };
 
 // Only the edit form needs the stored values when overrides are switched off.
@@ -10,6 +13,7 @@ export function activeRequestHeaders(sql: Sql | TransactionSql) {
 
 // Apply at the last step, after the client has generated its own protocol and auth headers.
 export function applyRequestHeaders(headers: Headers, overrides?: RequestHeaders) {
+  headers.set("User-Agent", FIXED_USER_AGENT);
   for (const [name, value] of Object.entries(overrides ?? {})) headers.set(name, value);
   return headers;
 }

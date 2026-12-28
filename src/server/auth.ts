@@ -1,8 +1,10 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
+import { matchedRoutes } from "hono/route";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
+import { log, requestLogId } from "./logging.ts";
 
 export function adminKeyMatcher(key: string) {
   if (!key.trim()) throw new Error("AUTH_KEY is required");
@@ -15,6 +17,26 @@ export function adminApi(key: string) {
   const matches = adminKeyMatcher(key);
   const failures = new Map<string, { count: number; until: number }>();
   const api = new Hono();
+  api.use("*", async (c, next) => {
+    const requestId = randomUUID();
+    const started = performance.now();
+    c.header("X-TTS-Request-Id", requestId);
+    await requestLogId.run(requestId, next);
+    const path = matchedRoutes(c).find(route => route.method === c.req.method)?.path ?? "unknown";
+    const polling = c.req.method === "GET" && /\/(?:browser\/session(?:\/screenshot)?|logs(?:\/stream)?|tasks\/:id)$/.test(path);
+    log({
+      level: c.res.status >= 500 ? "error" : c.res.status >= 400 ? "warn" : polling ? "debug" : "info",
+      source: "api",
+      event: "request.completed",
+      requestId,
+      context: {
+        method: c.req.method,
+        path,
+        status: c.res.status,
+        durationMs: Math.round(performance.now() - started),
+      },
+    });
+  });
   api.post(
     "/auth/login",
     zValidator("json", z.object({ authKey: z.string().min(1) })),

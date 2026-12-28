@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { identifySite } from "../shared/upstream.ts";
+import { FIXED_USER_AGENT } from "./request-headers.ts";
 import * as sub from "./sub2api.ts";
 
 const auth = { origin: "https://test.example", user_id: "7", access_token: "synthetic" };
@@ -8,6 +9,17 @@ const key = { id: 9, user_id: 7, key: "test-key", name: "test", group_id: 3, sta
 const first = { items: [key], total: 2, page: 1, pages: 2, page_size: 1 };
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("uses the browser's default User-Agent for both renewal and profile requests", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(ok({ access_token: "access", refresh_token: "refresh", expires_in: 3600 }))
+    .mockResolvedValueOnce(ok({ id: 7, username: "example", balance: 1 }));
+  vi.stubGlobal("fetch", fetch);
+  await sub.rotate(auth.origin, "synthetic");
+  await sub.profile(auth);
+  expect(fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get("user-agent")))
+    .toEqual([FIXED_USER_AGENT, FIXED_USER_AGENT]);
+});
 
 it("applies site request headers to Sub2API account requests", async () => {
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(ok([]));

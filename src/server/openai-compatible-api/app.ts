@@ -3,7 +3,7 @@ import type { Context, MiddlewareHandler } from 'hono'
 import { cors } from 'hono/cors'
 import { errors, GatewayError, gatewayErrorBody } from './errors.ts'
 import { errorResponse, gatewayErrorResponse, internalErrorResponse } from './http.ts'
-import { endpointMethods, isPassthroughRequest, matchApiRoute, resolveBaseUrl } from './router.ts'
+import { endpointMethods, isPassthroughRequest, matchApiRoute, resolveBaseUrl, type GatewayRouteMatch } from './router.ts'
 import { envPrefix, getProvider } from './providers/registry.ts'
 import { buildUpstreamHeaders, DEFAULT_TIMEOUT_MS, providerEnv } from './upstream.ts'
 import { handleModels } from './handlers/models.ts'
@@ -13,6 +13,7 @@ import { handleImages } from './handlers/images.ts'
 import { handleVideoContent, handleVideoCreate, handleVideoTask } from './handlers/video.ts'
 import { handlePassthrough } from './handlers/passthrough.ts'
 import type { ApiRequestContext } from './handlers/types.ts'
+import { log } from '../logging.ts'
 
 export interface GatewayOptions {
   /** 依赖注入的 fetch（测试用），默认 globalThis.fetch */
@@ -36,12 +37,27 @@ export function createGatewayApp(options: GatewayOptions = {}): Hono {
 
   app.all('*', async (c) => {
     const requestId = `gw-${crypto.randomUUID()}`
+    const started = performance.now()
+    const route = matchApiRoute(c.req.url, c.req.method)
     let response: Response
     try {
-      response = await dispatch(c, fetchImpl, options.env)
+      response = await dispatch(c, route, fetchImpl, options.env)
     } catch (e) {
       response = renderError(e)
     }
+    log({
+      level: response.status >= 500 ? 'error' : response.status >= 400 ? 'warn' : 'info',
+      source: 'gateway',
+      event: 'request.completed',
+      requestId,
+      context: {
+        method: c.req.method,
+        provider: route && getProvider(route.providerId)?.id,
+        endpoint: route?.kind,
+        status: response.status,
+        durationMs: Math.round(performance.now() - started),
+      },
+    })
     return withRequestId(response, requestId)
   })
 
@@ -50,10 +66,10 @@ export function createGatewayApp(options: GatewayOptions = {}): Hono {
 
 async function dispatch(
   c: Context,
+  match: GatewayRouteMatch | null,
   fetchImpl: typeof fetch,
   envOverride?: Record<string, string | undefined>,
 ): Promise<Response> {
-  const match = matchApiRoute(c.req.url, c.req.method)
   if (!match) throw errors.unknownEndpoint(c.req.path)
 
   const provider = getProvider(match.providerId)
@@ -150,6 +166,7 @@ function parseTimeout(raw: string | undefined): number {
 
 function withRequestId(response: Response, requestId: string): Response {
   const headers = new Headers(response.headers)
+  headers.set('x-tts-request-id', requestId)
   // 上游已提供时保留，方便透传调试与上游日志对账。
   if (!headers.has('x-request-id')) headers.set('x-request-id', requestId)
   return new Response(response.body, {
@@ -161,6 +178,5 @@ function withRequestId(response: Response, requestId: string): Response {
 
 function renderError(e: unknown): Response {
   if (e instanceof GatewayError) return gatewayErrorResponse(e)
-  console.error('[gateway] unhandled error:', e)
   return internalErrorResponse()
 }

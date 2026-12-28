@@ -33,6 +33,22 @@ describe.skipIf(!pgBin)("批量任务与 PostgreSQL", () => {
     return findTask(taskId);
   }
 
+  it("任务历史只保存本地结果摘要，上游返回的错误详情仅用于当次操作", async () => {
+    await db()`insert into public.sites(origin,name) values ('https://site.example','New')`;
+    await db()`insert into public.accounts(site_id,user_id,name,access_token) values (1,'1','Account','test')`;
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: false, message: "private-response" }, { status: 503 })));
+    for (const path of ["/sites/1/health-check", "/accounts/1/sync", "/accounts/1/checkin"]) {
+      const result = await resources.request(path, { method: "POST" });
+      expect(result.status).toBe(200);
+      expect(await result.text()).toContain("private-response");
+    }
+    expect(await db()`select status,message from public.system_task_logs order by id`).toEqual([
+      { status: "failed", message: "站点检测失败" },
+      { status: "failed", message: "profile=rejected keys=rejected" },
+      { status: "failed", message: "上游签到失败" },
+    ]);
+  });
+
   it("75 个站点依次检测、同步账号、签到，按 Key 批量写入去重后的模型", async () => {
     await db()`insert into public.sites(origin,name) select 'https://site-'||i||'.example','New' from generate_series(1,75) i`;
     await db()`insert into public.accounts(site_id,user_id,name,access_token) select id,'1','Account','test' from public.sites`;

@@ -6,6 +6,7 @@ import { isolatedPostgres, pgBin } from "./test-postgres.ts";
 
 const tables = [
   ...businessTables,
+  "application_logs",
   "system_task_logs",
   "schema_migrations",
   "legacy_import",
@@ -30,7 +31,7 @@ describe.skipIf(!pgBin)("public schema migrations on isolated PostgreSQL", () =>
       where nspname not like 'pg_%' and nspname <> 'information_schema' order by nspname`)
       .toEqual([{ nspname: "public" }]);
     expect(await db`select version from public.schema_migrations order by version`)
-      .toEqual([1, 2, 3, 4, 5, 6].map(version => ({ version })));
+      .toEqual([1, 2, 3, 4, 5, 6, 7].map(version => ({ version })));
     const references = await db`select s.relnamespace='public'::regnamespace as source_public,
       t.relnamespace='public'::regnamespace as target_public, convalidated from pg_constraint c
       join pg_class s on s.oid=c.conrelid join pg_class t on t.oid=c.confrelid

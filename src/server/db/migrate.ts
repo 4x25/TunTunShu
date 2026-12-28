@@ -7,6 +7,7 @@ import {
   addUpstreamTypes,
   businessTables,
   createBusinessTables,
+  createApplicationLogs,
   createTaskLogs,
 } from "./business-tables.ts";
 
@@ -63,6 +64,10 @@ export async function migrate(db: Sql = database()) {
     if (!(await tx`select version from public.schema_migrations where version=6`).length) {
       await addSub2ApiLoginTickets(tx);
       await tx`insert into public.schema_migrations(version) values (6)`;
+    }
+    if (!(await tx`select version from public.schema_migrations where version=7`).length) {
+      await createApplicationLogs(tx);
+      await tx`insert into public.schema_migrations(version) values (7)`;
     }
   });
 }

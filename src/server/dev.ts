@@ -3,6 +3,7 @@ import { buildUserscript } from "./buildUserscript.ts";
 import { migrate } from "./db/migrate.ts";
 import { readdir, stat } from "node:fs/promises";
 import { serveStatic } from "@hono/node-server/serve-static";
+import { enableLogPersistence, logger } from "./logging.ts";
 
 let cached: { stamp: string; script: Promise<string> } | undefined;
 async function loadScript() {
@@ -30,7 +31,16 @@ async function loadScript() {
   return cached.script;
 }
 
-await migrate();
+logger.info("server", "process.start", { pid: process.pid, mode: "development", node: process.version });
+logger.info("database", "migration.started");
+try {
+  await migrate();
+} catch {
+  process.stderr.write(`${JSON.stringify(logger.error("database", "migration.failed"))}\n`);
+  throw new Error("数据库迁移失败，请检查数据库连接与迁移权限");
+}
+enableLogPersistence();
+logger.info("database", "migration.completed");
 const app = createApp(
   { script: "/src/client/index.tsx", styles: [], dev: true },
   loadScript,

@@ -351,7 +351,8 @@ async function detectSite(siteId: string) {
       : "上游状态接口未返回足够的有效信息";
   await db.begin(async (tx) => {
     await tx`update public.sites set status=${status},status_data=${healthy ? db.json(fields) : null},perf_metrics=${db.json(perf)},last_checked_at=now() where id=${siteId} and origin=${site.origin} and site_type=${site.site_type}`;
-    await tx`insert into public.system_task_logs(task_type,status,site_id,message) values ('site_health_check',${healthy ? "success" : "failed"},${siteId},${error ?? `perf=${perf.state}`})`;
+    // Upstream error messages may echo credentials or request data. Persist only local summaries.
+    await tx`insert into public.system_task_logs(task_type,status,site_id,message) values ('site_health_check',${healthy ? "success" : "failed"},${siteId},${healthy ? `perf=${perf.state}` : "站点检测失败"})`;
   });
   return { ok: !!healthy, status, error };
 }
@@ -813,7 +814,7 @@ async function accountSync(accountId: string, models: "new" | "all" | "skip" = "
     .map(([detail, phases]) => `${phases.join(" / ")}：${detail}`)
     .join("\n") || undefined;
   await db`insert into public.system_task_logs(task_type,status,site_id,account_id,message)
-    values ('account_quota_sync',${ok ? "success" : "failed"},${auth.site_id},${accountId},${`profile=${result[0].status} keys=${result[1].status}${error ? `; ${error}` : ""}`})`;
+    values ('account_quota_sync',${ok ? "success" : "failed"},${auth.site_id},${accountId},${`profile=${result[0].status} keys=${result[1].status}`})`;
   return {
     ok,
     error,
@@ -1135,7 +1136,7 @@ async function checkinAccount(accountId: string) {
       where id=${accountId} and user_id=${auth.user_id} and access_token=${auth.access_token}`;
     if (updated.count && result.state === "disabled")
       await tx`update public.sites set status_data=coalesce(status_data,'{}'::jsonb)||'{"checkin_enabled":false}'::jsonb where id=${auth.site_id} and origin=${auth.origin}`;
-    await tx`insert into public.system_task_logs(task_type,status,site_id,account_id,message) values ('account_checkin',${status},${auth.site_id},${accountId},${message})`;
+    await tx`insert into public.system_task_logs(task_type,status,site_id,account_id,message) values ('account_checkin',${status},${auth.site_id},${accountId},${messages[result.state]})`;
   });
   return {
     ok: status === "success",

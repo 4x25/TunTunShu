@@ -2,6 +2,9 @@ import { afterAll, expect, test, vi } from "vitest";
 import { readFile } from "node:fs/promises";
 
 vi.mock("./db/migrate.ts", () => ({ migrate: vi.fn() }));
+vi.mock("./logging.ts", async importOriginal => ({
+  ...await importOriginal<typeof import("./logging.ts")>(), enableLogPersistence: vi.fn(),
+}));
 vi.mock("./env.ts", () => ({ readEnv: () => ({ AUTH_KEY: "test-admin" }) }));
 
 vi.stubEnv("AUTH_KEY", "test-admin");

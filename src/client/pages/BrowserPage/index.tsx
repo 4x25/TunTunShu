@@ -1,0 +1,66 @@
+import { ArrowLeft, ArrowRight, ArrowRotateRight, Display, FileText, Globe, Play, Stop } from "@gravity-ui/icons";
+import { Button, Input, TextField } from "@heroui/react";
+import { Link } from "react-router";
+import { useBrowser } from "./useBrowser";
+import Viewport from "./Viewport";
+
+export default function BrowserPage() {
+  const { session, busy, error, address, setDraft, send } = useBrowser();
+  const blank = session?.currentUrl === "about:blank";
+  const check = session?.networkCheck;
+  const disabled = !!busy || !session;
+
+  return (
+    <section className="mx-auto grid max-w-6xl grid-cols-1 gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">浏览器验证</h1>
+          <p className="mt-1 text-sm text-muted">在部署云机上使用 Obscura 手动登录和完成人机验证。停止浏览器会结束临时会话。</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {session ? <>
+            <Link className="button button--secondary" to={`/logs?browserSessionId=${encodeURIComponent(session.sessionId)}`}><FileText />会话日志</Link>
+            <Button variant="danger-soft" isPending={busy === "stop"} onPress={() => send("stop")}><Stop />停止浏览器</Button>
+          </> : <Button isPending={busy === "start"} onPress={() => send("start")}><Play />启动浏览器</Button>}
+        </div>
+      </div>
+      {error && <p role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">{error}</p>}
+      <div className="overflow-hidden rounded-xl border border-separator bg-surface">
+        <form className="flex flex-wrap items-center gap-1 border-b border-separator p-2" onSubmit={event => {
+          event.preventDefault();
+          if (!disabled && address.trim()) send("navigate");
+        }}>
+          <Button type="button" variant="ghost" isIconOnly aria-label="后退" isDisabled={disabled || !session?.canGoBack} onPress={() => send("action", { action: "back" })}><ArrowLeft /></Button>
+          <Button type="button" variant="ghost" isIconOnly aria-label="前进" isDisabled={disabled || !session?.canGoForward} onPress={() => send("action", { action: "forward" })}><ArrowRight /></Button>
+          <Button type="button" variant="ghost" isIconOnly aria-label="刷新" isDisabled={disabled || blank} onPress={() => send("action", { action: "reload" })}><ArrowRotateRight /></Button>
+          <TextField aria-label="地址" className="mx-1 min-w-40 flex-1 max-sm:order-first max-sm:basis-full" value={address} onChange={setDraft}>
+            <Input placeholder="输入 https:// 地址，按回车访问" inputMode="url" autoComplete="off" spellCheck={false} onKeyDown={event => {
+              if (event.key === "Escape") setDraft(null);
+            }} />
+          </TextField>
+          <Button type="submit" variant="secondary" className="ml-auto" isDisabled={disabled || !address.trim()} isPending={busy === "navigate"}>前往</Button>
+        </form>
+        <div className="grid min-h-[min(50dvh,440px)] place-items-center bg-background/60">
+          {session && !blank ? <Viewport key={session.sessionId} id={session.sessionId} onAction={action => {
+            if (!disabled) send("action", action);
+          }} /> : <div className="grid max-w-md justify-items-center gap-3 px-6 py-12 text-center">
+            <Display className="text-muted" width={40} height={40} />
+            <p className="font-medium">{session ? "在地址栏中打开网页" : "浏览器尚未启动"}</p>
+            <p className="text-sm text-muted">{session ? "也可以先检测出口。浏览器和服务端将分别访问 Cloudflare Trace，对比出口 IP 和 User-Agent。" : "启动后可访问公网 HTTP(S) 网页。当前管理台的所有管理员共享一个临时页面。"}</p>
+            {session && <Button variant="outline" isDisabled={disabled} isPending={busy === "network-check"} onPress={() => send("network-check")}><Globe />检测出口 IP 和 UA</Button>}
+          </div>}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-separator px-4 py-3 text-sm text-muted">
+          <span className="flex items-center gap-2"><span className={`size-2 rounded-full ${session ? "bg-success" : "bg-muted"}`} />{busy === "stop" ? "正在停止" : busy === "start" ? "正在启动" : session ? "运行中" : "未启动"}</span>
+          {session?.title && <span className="min-w-0 flex-1 truncate text-foreground">{session.title}</span>}
+          {session?.pid && <span>PID {session.pid}</span>}
+          {session && <span className="break-all font-mono text-xs">{session.sessionId}</span>}
+        </div>
+      </div>
+      {check && <p className={`text-sm ${check.sameIp && check.sameUserAgent ? "text-success" : "text-warning"}`}>
+        {new Date(check.checkedAt).toLocaleTimeString()} 检测结果：出口 IP {check.sameIp ? "一致" : "不同"}，User-Agent {check.sameUserAgent ? "一致" : "不同"}。
+      </p>}
+      {session && !blank && <p className="text-sm text-muted">点击画面后可滚动、输入或粘贴，按 Esc 退出输入。登录后刷新网页，可检查当前会话是否仍然有效。</p>}
+    </section>
+  );
+}

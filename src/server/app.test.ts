@@ -1,7 +1,9 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { scriptUrl } from "../shared/script.ts";
+import type { ApplicationLog } from "../shared/logs.ts";
 import { createApp } from "./app.ts";
 import { clientAssets } from "./document.ts";
+import { subscribeLogs } from "./logging.ts";
 
 const query = vi.hoisted(() => vi.fn());
 vi.mock("./db/client.ts", () => ({ database: () => query }));
@@ -105,6 +107,9 @@ test("首页、跳转和油猴脚本由主应用处理", async () => {
   expect((await server.request("/login")).headers.get("location")).toBe("/#/login");
   expect((await server.request("/upstream?site=1")).headers.get("location"))
     .toBe("/#/upstream?site=1");
+  expect((await server.request("/browser")).headers.get("location")).toBe("/#/browser");
+  expect((await server.request("/logs?browserSessionId=123")).headers.get("location"))
+    .toBe("/#/logs?browserSessionId=123");
   expect((await server.request("/tuntunshu.user.js")).status).toBe(403);
   const script = await server.request("/tuntunshu.user.js?key=test-admin");
   expect(script.status).toBe(200);
@@ -113,6 +118,72 @@ test("首页、跳转和油猴脚本由主应用处理", async () => {
   expect(scriptText).not.toMatch(/^\/\/ @noframes\s*$/m);
   expect((await server.request("/unrelated/path")).status).toBe(404);
   expect(upstreamFetch).not.toHaveBeenCalled();
+});
+
+test("管理请求使用服务端请求 ID 和路由模板，任务保留发起请求的关联", async () => {
+  const server = app();
+  vi.stubEnv("TTS_LOG_LEVEL", "debug");
+  const entries: ApplicationLog[] = [];
+  const remove = subscribeLogs(row => entries.push(row));
+  const headers = { Authorization: "Bearer test-admin", "X-TTS-Request-Id": "private-client-id", Cookie: "private-cookie" };
+  try {
+    query.mockResolvedValueOnce([]);
+    const response = await server.request("/api/tasks/site-check?q=private-query", { method: "POST", headers });
+    const requestId = response.headers.get("x-tts-request-id");
+    const { taskId } = await response.json();
+    expect(requestId).toMatch(/^[\da-f-]{36}$/);
+    expect(response.status).toBe(202);
+    const progress = await server.request(`/api/tasks/${taskId}`, { headers });
+    expect(progress.status).toBe(200);
+    expect(progress.headers.get("x-tts-request-id")).not.toBe(requestId);
+    expect(entries.filter(entry => entry.task_id === taskId))
+      .toMatchObject([{ request_id: requestId, event: "task.started" }, { request_id: requestId, event: "task.completed" }]);
+    expect(entries.filter(entry => entry.source === "api")).toMatchObject([
+      { level: "info", request_id: requestId, context: { path: "/api/tasks/:kind", status: 202 } },
+      { level: "debug", context: { path: "/api/tasks/:id", status: 200 } },
+    ]);
+    for (const path of ["/api/browser/session", "/api/logs", "/api/logs/stream", "/api/logs/export"])
+      expect((await server.request(path)).status).toBe(401);
+    const input = await server.request("/api/browser/session/action", {
+      method: "POST", headers, body: JSON.stringify({ action: "text", text: "private-typed" }),
+    });
+    expect(input.status).toBe(409);
+    expect(entries.at(-1)).toMatchObject({ level: "warn", context: { status: 409 } });
+    await server.request("/tuntunshu.user.js?key=test-admin");
+    await server.request("/api/auth/login", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ authKey: "private-login" }),
+    });
+    expect(JSON.stringify(entries)).not.toMatch(/private-|test-admin/);
+    expect(upstreamFetch).not.toHaveBeenCalled();
+  } finally {
+    remove();
+  }
+});
+
+test("网关日志只记录已注册的供应商和端点，透传响应保留上游请求 ID", async () => {
+  const server = app();
+  vi.stubEnv("TTS_LOG_LEVEL", "debug");
+  const entries: ApplicationLog[] = [];
+  const remove = subscribeLogs(row => entries.push(row));
+  try {
+    upstreamFetch.mockResolvedValueOnce(new Response("private-response", {
+      headers: { "x-request-id": "private-upstream", "x-tts-request-id": "private-other" },
+    }));
+    const response = await server.request("/_/https://private-site.test/private-path?q=private-query", {
+      method: "POST", headers: { Authorization: "Bearer private-token" }, body: "private-body",
+    });
+    expect(response.headers.get("x-request-id")).toBe("private-upstream");
+    const id = response.headers.get("x-tts-request-id");
+    expect(id).toMatch(/^gw-/);
+    expect((await server.request("/private-provider/v1/models")).status).toBe(404);
+    expect(entries).toMatchObject([
+      { source: "gateway", request_id: id, context: { provider: "_", endpoint: "passthrough", status: 200 } },
+      { source: "gateway", level: "warn", context: { endpoint: "models", status: 404 } },
+    ]);
+    expect(JSON.stringify(entries)).not.toContain("private-");
+  } finally {
+    remove();
+  }
 });
 
 test.each([

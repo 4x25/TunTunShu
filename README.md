@@ -136,3 +136,42 @@ ALTER TABLE public.sites ADD COLUMN IF NOT EXISTS request_headers_enabled boolea
 ```sh
 TTS_TEST_PG_BIN=/path/to/postgresql/bin npm test
 ```
+
+## 云端浏览器验证
+
+`/#/browser` 是独立的临时浏览器，适合在云机上手动登录和完成人机验证。它与站点、账号和 API Key 管理相互独立。**同一服务进程的所有管理员共享一个画面和登录态**。请通过 HTTPS 访问管理台，完成验证后点击「停止浏览器」。切换页面或退出管理台会保留运行中的会话，停止时会清理临时目录。
+
+### 部署
+
+在部署机器上安装 [Obscura](https://github.com/h4ckf0r0day/obscura/releases) 的标准渲染版，确认运行囤囤鼠的用户有执行权限及可写的临时目录。自编译时在 Obscura 仓库执行 `cargo build --release -p obscura-cli --bin obscura --features render`，推荐在资源充足的机器上构建。所用版本需支持 `serve --ready-file`、CDP Bearer 鉴权和 JPEG 截图（[对照源码](https://github.com/h4ckf0r0day/obscura/tree/d7f03a4f6effda4907c6ea2464120dc30bff32c5)）。
+
+| 配置 | 默认值与作用 |
+| --- | --- |
+| `OBSCURA_BIN` | `obscura`，可指定可执行文件的绝对路径。 |
+| `OBSCURA_FONT_DIR` | 可选。中文显示为方框时，指定含中文字体的目录，支持 TTF、TTC、OTF、OTC。目录会递归加载，建议只放需要的字体。 |
+| `OBSCURA_V8_FLAGS` | `--max-old-space-size=256 --max-semi-space-size=4 --optimize-for-size`，限制 V8 老生代和新生代半空间，单位为 MiB。 |
+| `TTS_BROWSER_IDLE_MS` | `1800000`（30 分钟），最小 `60000`。状态和截图轮询不延长空闲时间。 |
+| `TTS_BROWSER_RSS_LIMIT_MB` | `400`。Linux 上每 2 秒采样 Node.js 和 Obscura 的合计 RSS，达到阈值就停止浏览器。 |
+
+生产入口 `npm start` 在管理员点击「启动浏览器」后才创建子进程。Vite 开发入口的启动接口返回 503。每个进程保留一个页面、一个 CDP 连接，使用 1024 × 768 视口和 JPEG 预览。CDP 监听 `127.0.0.1` 的随机端口，每次启动生成独立密钥。导航限公网 HTTP(S) 地址，服务端校验地址和 DNS 结果，同时保留 Obscura 的私网访问保护。多实例部署时，请将同一管理会话的请求路由到同一进程。
+
+### 云机验收
+
+1. 登录管理台，打开「浏览器验证」并启动。可在新会话的空白页点击「检测出口 IP 和 UA」。浏览器和后端将分别访问 `https://www.cloudflare.com/cdn-cgi/trace`；页面显示两项对比结果和时间。浏览器与管理台的上游请求默认共用 `src/server/request-headers.ts` 中的固定 User-Agent，站点启用的自定义同名请求头仍优先。检测结果仅代表当次到 Cloudflare 的链路。
+2. 在地址栏输入完整网址并按回车。点击画面后可滚动、输入和粘贴，按 Esc 退出输入。用自己的测试账号手动完成验证和登录，检查前进、后退、刷新及网站正常续期后能否保持登录。具体结果取决于目标站点的会话策略和浏览器兼容性。
+3. 点击「会话日志」查看 `process.memory`，停止后查看 `session.stopped` 的 `peakCombinedRssKb`（采样峰值，KiB）。在 512 MB 云机上同时核对平台的内存峰值，给系统、数据库和其他任务预留空间。采样间隔内可能出现更高的瞬时占用。触发 `process.memory_limit` 时可减少字体、并发任务或网页负载。
+
+## 应用日志
+
+`/#/logs` 汇总服务启停、数据库迁移、HTTP、管理 API、任务、网关、Obscura 进程和浏览器操作。可按时间、级别、来源、关键词、请求 ID、任务 ID 和浏览器会话 ID 筛选。管理 API 和网关响应中的 `X-TTS-Request-Id` 可用于定位请求。最新一页实时更新，历史页每页 200 条。浏览器操作只记录类型和耗时，进程输出只统计字节数；密码、令牌、Cookie、浏览器存储、请求正文和键盘输入原文均排除在应用日志之外。
+
+迁移版本 7 创建 `public.application_logs`。`TTS_LOG_LEVEL` 默认为 `info`，可选 `debug`、`info`、`warn`、`error`。成功的高频轮询按 `debug` 记录。服务启动时及之后每小时清理一次，默认保留最近 7 天、最多 50,000 条，可分别设置 `TTS_LOG_RETENTION_DAYS` 和 `TTS_LOG_MAX_ROWS`。数据库暂时不可用时，每个进程在内存中保留最近 1,000 条待写日志，恢复后补写；实时流仍可接收该进程的新事件。
+
+日志接口使用管理 Bearer 鉴权。反向代理需允许 `/api/logs/stream` 持续传输 SSE，关闭响应缓冲。
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /api/logs` | 按时间倒序查询，用返回的 `nextCursor` 作为下次查询的 `cursor`。 |
+| `GET /api/logs/stream` | 按筛选条件订阅本进程的实时事件。 |
+| `GET /api/logs/export` | 按当前筛选导出 JSONL，最多 5,000 条。 |
+| `DELETE /api/logs` | 清空全部应用日志；可传 ISO 8601 格式的 `before`，仅清理该时间之前的记录。页面的「清空日志」作用于全部应用日志。 |

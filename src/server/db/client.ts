@@ -11,6 +11,8 @@ export function database() {
     max: limits.DATABASE_POOL_SIZE,
     connect_timeout: 10,
     idle_timeout: 20,
+    // Server notices can contain values from the query or a database trigger.
+    onnotice: () => {},
     connection: { search_path: "public" },
   }));
 }

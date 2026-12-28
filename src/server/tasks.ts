@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createLimiter, limits } from "./concurrency.ts";
+import { logger } from "./logging.ts";
 
 const withGlobalSlot = createLimiter(limits.TASK_CONCURRENCY);
 const batchSlots = {
@@ -68,6 +69,7 @@ export function startTask(
   };
   tasks.set(id, task);
   activeKinds.set(kind, id);
+  logger.info("task", "task.started", { taskId: id, kind, total: items.length });
   void Promise.all(
     items.map((item) =>
       withSite(item.siteId, async () => {
@@ -77,6 +79,15 @@ export function startTask(
         } catch {
           status = "failed";
         }
+        if (status === "failed") {
+          logger.warn("task", "task.item_failed", {
+            taskId: id,
+            kind,
+            itemId: item.id,
+            siteId: item.siteId,
+            accountId: kind.startsWith("account-") ? item.id : undefined,
+          });
+        }
         task[status]++;
         task.results.push({ id: item.id, status });
       }, kind),
@@ -84,6 +95,14 @@ export function startTask(
   ).finally(() => {
     task.done = true;
     activeKinds.delete(kind);
+    logger.info("task", "task.completed", {
+      taskId: id,
+      kind,
+      total: task.total,
+      success: task.success,
+      failed: task.failed,
+      skipped: task.skipped,
+    });
     setTimeout(() => tasks.delete(id), 3_600_000).unref();
   });
   return id;

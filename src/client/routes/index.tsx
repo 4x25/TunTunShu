@@ -4,6 +4,8 @@ import LoginPage from "../pages/LoginPage";
 import AppLayout from "../layouts/AppLayout";
 import UpstreamPage from "../pages/UpstreamPage";
 import NotFoundPage from "../pages/NotFound";
+import BrowserPage from "../pages/BrowserPage";
+import LogsPage from "../pages/LogsPage";
 
 export default function AppRoutes() {
   return (
@@ -13,6 +15,8 @@ export default function AppRoutes() {
         <Route element={<AppLayout />}>
           <Route index element={<Navigate to="/upstream" replace />} />
           <Route path="upstream" element={<UpstreamPage />} />
+          <Route path="browser" element={<BrowserPage />} />
+          <Route path="logs" element={<LogsPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Route>

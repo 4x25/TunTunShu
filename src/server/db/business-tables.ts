@@ -42,6 +42,19 @@ export async function createTaskLogs(tx: TransactionSql) {
   await tx`create index on public.system_task_logs(account_id,task_type,id desc)`;
 }
 
+export async function createApplicationLogs(tx: TransactionSql) {
+  await tx`create table public.application_logs (
+    id uuid primary key, level text not null check(level in ('debug','info','warn','error')),
+    source text not null, event text not null, message text not null,
+    request_id text, browser_session_id text, task_id text,
+    site_id bigint, account_id bigint, context jsonb not null default '{}'::jsonb)`;
+  await addTimestamps(tx, ["application_logs"]);
+  await tx`create index on public.application_logs(created_at desc, id desc)`;
+  await tx`create index on public.application_logs(browser_session_id, created_at desc)`;
+  await tx`create index on public.application_logs(request_id, created_at desc)`;
+  await tx`create index on public.application_logs(task_id, created_at desc)`;
+}
+
 export async function addUpstreamTypes(tx: TransactionSql) {
   await tx`alter table public.sites add column site_type text not null default 'new_api'
     check (site_type in ('new_api', 'sub2api'))`;
