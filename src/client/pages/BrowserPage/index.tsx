@@ -5,7 +5,7 @@ import { useBrowser } from "./useBrowser";
 import Viewport from "./Viewport";
 
 export default function BrowserPage() {
-  const { session, busy, error, address, setDraft, send } = useBrowser();
+  const { session, busy, error, address, setDraft, send, viewKey, onFrameLost } = useBrowser();
   const blank = session?.currentUrl === "about:blank";
   const check = session?.networkCheck;
   const disabled = !!busy || !session;
@@ -41,9 +41,10 @@ export default function BrowserPage() {
           <Button type="submit" variant="secondary" className="ml-auto" isDisabled={disabled || !address.trim()} isPending={busy === "navigate"}>前往</Button>
         </form>
         <div className="grid min-h-[min(50dvh,440px)] place-items-center bg-background/60">
-          {session && !blank ? <Viewport key={session.sessionId} id={session.sessionId} onAction={action => {
-            if (!disabled) send("action", action);
-          }} /> : <div className="grid max-w-md justify-items-center gap-3 px-6 py-12 text-center">
+          {busy ? <p role="status" className="text-sm text-muted">{
+            busy === "start" ? "正在启动浏览器…" : busy === "stop" ? "正在停止浏览器…" : busy === "network-check" ? "正在检测出口…" : "正在载入网页…"
+          }</p> : session && !blank ? <Viewport key={viewKey} session={session} onFrameLost={onFrameLost}
+            onAction={action => send("action", action)} /> : <div className="grid max-w-md justify-items-center gap-3 px-6 py-12 text-center">
             <Display className="text-muted" width={40} height={40} />
             <p className="font-medium">{session ? "在地址栏中打开网页" : "浏览器尚未启动"}</p>
             <p className="text-sm text-muted">{session ? "也可以先检测出口。浏览器和服务端将分别访问 Cloudflare Trace，对比出口 IP 和 User-Agent。" : "启动后可访问公网 HTTP(S) 网页。当前管理台的所有管理员共享一个临时页面。"}</p>
@@ -60,7 +61,7 @@ export default function BrowserPage() {
       {check && <p className={`text-sm ${check.sameIp && check.sameUserAgent ? "text-success" : "text-warning"}`}>
         {new Date(check.checkedAt).toLocaleTimeString()} 检测结果：出口 IP {check.sameIp ? "一致" : "不同"}，User-Agent {check.sameUserAgent ? "一致" : "不同"}。
       </p>}
-      {session && !blank && <p className="text-sm text-muted">点击画面后可滚动、输入或粘贴，按 Esc 退出输入。登录后刷新网页，可检查当前会话是否仍然有效。</p>}
+      {session && !blank && <p className="text-sm text-muted">点击画面中的目标输入框后可输入或粘贴。按 Tab 或 Esc 退出输入，切换输入框请直接点击。登录后刷新网页，可检查当前会话是否仍然有效。</p>}
     </section>
   );
 }

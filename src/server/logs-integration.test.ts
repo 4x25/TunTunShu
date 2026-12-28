@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { logCursor, logPageSize, type ApplicationLog } from "../shared/logs.ts";
 import { database } from "./db/client.ts";
 import { migrate } from "./db/migrate.ts";
 import { isolatedPostgres, pgBin } from "./db/test-postgres.ts";
@@ -67,6 +68,30 @@ describe.skipIf(!pgBin)("应用日志与 PostgreSQL", () => {
     vi.stubEnv("TTS_LOG_MAX_ROWS", "3");
     await pruneApplicationLogs();
     expect(await db()`select id from public.application_logs`).toHaveLength(3);
+  });
+
+  it("SSE 重放保留额外一行，补写后可按同一游标取回全部更早日志", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (let i = 0; i < logPageSize + 8; i++) logger.info("task", "queued", { taskId: "burst", i });
+      logger.info("task", "other", { taskId: "other" });
+      const abort = new AbortController();
+      const response = await logs.request("/stream?taskId=burst", { signal: abort.signal });
+      abort.abort();
+      const replay: ApplicationLog[] = (await response.text()).split("\n").filter(line => line.startsWith("data:"))
+        .map(line => JSON.parse(line.slice(5)));
+      expect(replay).toHaveLength(logPageSize + 1);
+      await flushLogs();
+      const first = await (await logs.request("/?taskId=burst")).json();
+      const cursor = logCursor(replay[logPageSize - 1]);
+      expect(first.items.map((item: ApplicationLog) => item.id)).toEqual(replay.slice(0, -1).map(item => item.id));
+      expect(first.nextCursor).toBeTruthy();
+      const older = await (await logs.request(`/?taskId=burst&cursor=${cursor}`)).json();
+      expect(older.items).toHaveLength(8);
+      expect(older.items[0].id).toEqual(replay.at(-1)?.id);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("日志表临时不可用时继续收集，恢复后补写且避免重复", async () => {

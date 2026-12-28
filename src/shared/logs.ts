@@ -21,6 +21,17 @@ export type ApplicationLog = {
 export type LogPage = { items: ApplicationLog[]; nextCursor: string | null };
 export const logPageSize = 200;
 
+function orderKey(item: ApplicationLog) {
+  // PostgreSQL uses six decimal places, JS uses three. Both dates are UTC.
+  return item.created_at.slice(0, -1).padEnd(26, "0") + item.id;
+}
+
+export function newestLogFirst(a: ApplicationLog, b: ApplicationLog) {
+  const left = orderKey(a);
+  const right = orderKey(b);
+  return left === right ? 0 : left > right ? -1 : 1;
+}
+
 // Live inserts can move the last visible row. Retain the original microseconds
 // and use the same cursor as the database, even when several events share a time.
 export function logCursor(row: ApplicationLog) {

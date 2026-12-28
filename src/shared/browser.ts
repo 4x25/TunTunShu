@@ -2,6 +2,7 @@ export const VIEWPORT = { width: 1024, height: 768 } as const;
 
 export type BrowserStatus = {
   sessionId: string;
+  pageVersion: number;
   status: "running" | "stopping";
   pid: number | null;
   currentUrl: string;
@@ -12,6 +13,13 @@ export type BrowserStatus = {
   startedAt: string;
   lastUsedAt: string;
 };
+
+export function browserHeaders(session: Pick<BrowserStatus, "sessionId" | "pageVersion">) {
+  return {
+    "X-TTS-Browser-Session": session.sessionId,
+    "X-TTS-Browser-Page": String(session.pageVersion),
+  };
+}
 
 export type BrowserAction =
   | { action: "click"; x: number; y: number }

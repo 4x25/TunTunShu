@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BrowserStatus } from "../shared/browser.ts";
+import { browserHeaders, type BrowserStatus } from "../shared/browser.ts";
 import type { ApplicationLog } from "../shared/logs.ts";
 import { browser, browserManager } from "./browser.ts";
 import { validateBrowserUrl } from "./browser-url.ts";
@@ -62,6 +62,10 @@ class Socket {
       else if (params.expression === "history.forward()") this.currentIndex++;
       else result = { result: { value: trace } };
     }
+    if (method === "Page.navigate" || method === "Page.reload" ||
+      (method === "Runtime.evaluate" && String(params.expression).startsWith("history."))) {
+      this.receive({ method: "Page.frameNavigated", sessionId: "page", params: { frame: { url: this.history[this.currentIndex] } } });
+    }
     this.receive({ id, result });
   }
 }
@@ -111,9 +115,9 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-function request(route = "", id?: string, body?: object) {
+function request(route = "", id?: string, body?: object, pageVersion = 0) {
   return browser.request(`/session${route}`, {
-    headers: id ? { "X-TTS-Browser-Session": id } : {},
+    headers: id ? browserHeaders({ sessionId: id, pageVersion }) : {},
     method: route === "" ? (id ? "DELETE" : "GET") : route === "/screenshot" ? "GET" : "POST",
     body: body && JSON.stringify(body),
   });
@@ -174,12 +178,19 @@ describe("云端浏览器", () => {
     const socket = Socket.current;
     const first = "https://one.test/private-path?code=private-query";
     const second = "https://two.test/";
-    const action = (body: object) => request("/action", id, body);
+    let pageVersion = 0;
+    const action = (body: object) => request("/action", id, body, pageVersion);
+    async function changePage(response: Response) {
+      expect(response.status).toBe(200);
+      const { session } = await response.json();
+      expect(session.pageVersion).toBe(++pageVersion);
+      return session;
+    }
     expect((await request("/navigate", id, { url: "https://localhost" })).status).toBe(400);
-    for (const url of [first, second]) expect((await request("/navigate", id, { url })).status).toBe(200);
-    expect(await (await action({ action: "back" })).json()).toMatchObject({ session: { currentUrl: first, canGoForward: true } });
-    expect(await (await action({ action: "forward" })).json()).toMatchObject({ session: { currentUrl: second, canGoBack: true } });
-    expect((await action({ action: "reload" })).status).toBe(200);
+    for (const url of [first, second]) await changePage(await request("/navigate", id, { url }));
+    expect(await changePage(await action({ action: "back" }))).toMatchObject({ currentUrl: first, canGoForward: true });
+    expect(await changePage(await action({ action: "forward" }))).toMatchObject({ currentUrl: second, canGoBack: true });
+    await changePage(await action({ action: "reload" }));
     expect((await action({ action: "click", x: 1024, y: 10 })).status).toBe(400);
     const input = await Promise.all([
       action({ action: "click", x: 12, y: 34 }), action({ action: "scroll", x: 12, y: 34, deltaY: 123 }),
@@ -190,12 +201,35 @@ describe("云端浏览器", () => {
       { type: "mousePressed", x: 12, y: 34 }, { type: "mouseReleased" }, { type: "mouseWheel", deltaY: 123 },
       { type: "keyDown", text: "A", modifiers: 8 }, { type: "keyUp" }, { text: "private-input" },
     ]);
-    const response = await request("/screenshot", id);
+    const response = await request("/screenshot", id, undefined, pageVersion);
     expect(response.headers.get("content-type")).toBe("image/jpeg");
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.text()).toBe("jpeg");
     expect(entries.some(entry => entry.event === "operation.text" && entry.browser_session_id === id)).toBe(true);
     expect(JSON.stringify(entries)).not.toMatch(/private-|one\.test|two\.test|KeyA/);
+  });
+
+  it("页面切换使在途截图和排队输入失效，子框架加载保留主画面版本", async () => {
+    const { sessionId: id } = await start();
+    const socket = Socket.current;
+    socket.receive({ method: "Page.frameNavigated", sessionId: "page", params: { frame: { parentId: "root", url: "https://frame.test/" } } });
+    expect((await request("/screenshot", id)).status).toBe(200);
+    socket.pause = "Page.captureScreenshot";
+    const image = request("/screenshot", id);
+    await vi.waitFor(() => expect(socket.messages.filter(m => m.method === "Page.captureScreenshot")).toHaveLength(2));
+    const command = socket.messages.at(-1)!;
+    const input = request("/action", id, { action: "text", text: "private-text" });
+    socket.receive({ method: "Page.frameNavigated", sessionId: "page", params: { frame: { url: "https://new.test/" } } });
+    socket.receive({ id: command.id, result: { data: Buffer.from("jpeg").toString("base64") } });
+    expect((await image).status).toBe(409);
+    expect((await input).status).toBe(409);
+    expect(socket.messages.some(message => message.method === "Input.insertText")).toBe(false);
+    socket.pause = undefined;
+    socket.receive({ method: "Page.navigatedWithinDocument", sessionId: "page", params: { url: "https://new.test/#next" } });
+    expect((await request("/screenshot", id, undefined, 1)).status).toBe(409);
+    expect((await browser.request("/session/screenshot", { headers: { "X-TTS-Browser-Session": id } })).status).toBe(409);
+    expect((await request("/screenshot", id, undefined, 2)).status).toBe(200);
+    expect(JSON.stringify(entries)).not.toContain("private-text");
   });
 
   it("导航等待期间仍处理文档拦截和弹窗", async () => {

@@ -1,17 +1,12 @@
 import { useEffect, useState } from "react";
-import { logCursor, logPageSize, type ApplicationLog, type LogPage } from "../../../shared/logs";
+import { logCursor, logPageSize, newestLogFirst, type ApplicationLog, type LogPage } from "../../../shared/logs";
 import { api, apiResponse } from "../../lib/api";
-
-function orderKey(item: ApplicationLog) {
-  // PostgreSQL uses six decimal places, JS uses three. Both dates are UTC.
-  return item.created_at.slice(0, -1).padEnd(26, "0") + item.id;
-}
 
 export function mergeEvents(page: LogPage, incoming: ApplicationLog[]): LogPage {
   const unique = new Map(page.items.map(row => [row.id, row]));
   for (const row of incoming) if (!unique.has(row.id)) unique.set(row.id, row);
   if (unique.size === page.items.length) return page;
-  const items = [...unique.values()].sort((a, b) => orderKey(a) > orderKey(b) ? -1 : 1).slice(0, logPageSize);
+  const items = [...unique.values()].sort(newestLogFirst).slice(0, logPageSize);
   const more = unique.size > items.length || page.nextCursor;
   return { items, nextCursor: more ? logCursor(items[items.length - 1]) : null };
 }

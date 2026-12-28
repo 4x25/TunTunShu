@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { BrowserAction, BrowserStatus } from "../../../shared/browser";
+import { browserHeaders, type BrowserAction, type BrowserStatus } from "../../../shared/browser";
 import { api } from "../../lib/api";
 
 type Session = { session: BrowserStatus | null };
@@ -10,12 +10,12 @@ export function useBrowser() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [pollError, setPollError] = useState("");
+  const [viewRevision, setViewRevision] = useState(0);
   const [draft, setDraft] = useState<string | null>(null);
   const queue = useRef(Promise.resolve());
   const actions = useRef<AbortController | null>(null);
   const version = useRef(0);
   const waiting = useRef(0);
-  const id = session?.sessionId;
   const address = draft ?? (session?.currentUrl === "about:blank" ? "" : session?.currentUrl ?? "");
 
   useEffect(() => {
@@ -48,20 +48,35 @@ export function useBrowser() {
     };
   }, []);
 
+  function cancelQueue() {
+    actions.current?.abort();
+    actions.current = new AbortController();
+    waiting.current = 0;
+    queue.current = Promise.resolve();
+    setBusy("");
+  }
+
+  function fail(message: string) {
+    // A failed click may leave focus in a different field. Discard subsequent
+    // input and require a fresh preview and click before accepting keystrokes.
+    cancelQueue();
+    setViewRevision(value => value + 1);
+    setError(message);
+  }
+
+  function onFrameLost() {
+    if (waiting.current && !busy) cancelQueue();
+  }
+
   // Preserve event order over slow links. Stopping cancels all unsent events immediately.
   function send(route: "start" | "navigate" | "action" | "network-check" | "stop", action?: BrowserAction) {
-    if (route !== "start" && !id) return;
+    if (route !== "start" && !session) return;
     const interactive = action && ["click", "scroll", "key", "text"].includes(action.action);
-    if (route === "stop") {
-      actions.current?.abort();
-      actions.current = new AbortController();
-      waiting.current = 0;
-      queue.current = Promise.resolve();
-    }
+    if (route === "stop") cancelQueue();
     const signal = actions.current?.signal;
     if (!signal || signal.aborted) return;
     if (waiting.current >= 128) {
-      setError("待发送的操作过多，请稍后重试");
+      fail("待发送的操作过多，已取消排队操作，请重新点击目标位置");
       return;
     }
     version.current++;
@@ -74,19 +89,23 @@ export function useBrowser() {
         const body = route === "navigate" ? { url: address.trim() } : action;
         const result = await api<Session>(route === "stop" ? path : `${path}/${route}`, {
           method: route === "stop" ? "DELETE" : "POST",
-          headers: id ? { "X-TTS-Browser-Session": id } : undefined,
+          headers: session ? browserHeaders(session) : undefined,
           body: JSON.stringify(body),
           signal,
         });
         if (signal.aborted) return;
         setSession(result.session ?? null);
         setPollError("");
+        if (interactive && waiting.current > 1 && result.session?.pageVersion !== session?.pageVersion) {
+          fail("网页已切换，已取消排队操作，请重新点击目标位置");
+          return;
+        }
         if (route === "stop") setDraft(null);
         if (route === "navigate" || (action && ["back", "forward", "reload"].includes(action.action))) {
           setDraft(value => value === draft ? null : value);
         }
       } catch (reason) {
-        if (!signal.aborted) setError(reason instanceof Error ? reason.message : "浏览器操作失败");
+        if (!signal.aborted) fail(reason instanceof Error ? reason.message : "浏览器操作失败");
       } finally {
         if (!signal.aborted) {
           waiting.current--;
@@ -96,5 +115,6 @@ export function useBrowser() {
     });
   }
 
-  return { session, busy, error: error || pollError, address, setDraft, send };
+  const viewKey = `${session?.sessionId}:${session?.pageVersion}:${viewRevision}`;
+  return { session, busy, error: error || pollError, address, setDraft, send, viewKey, onFrameLost };
 }

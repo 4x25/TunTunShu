@@ -115,3 +115,15 @@ it("历史查询短暂失败时仍能接收实时记录，恢复后补齐旧记�
   expect(feed.error).toBe("");
   expect(stream).toHaveBeenCalledOnce();
 });
+
+it("数据库快照仍为空时，超过一页的实时重放仍保留历史入口", async () => {
+  const connection = connect();
+  let finish!: (value: unknown) => void;
+  history.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await act(async () => root.render(createElement(Feed)));
+  await advance(0);
+  await act(async () => connection.publish(...Array.from({ length: logPageSize + 1 }, (_, i) => row(i))));
+  await act(async () => finish({ items: [], nextCursor: null }));
+  expect(feed.items).toHaveLength(logPageSize);
+  expect(feed.nextCursor).toBe(logCursor(row(1)));
+});

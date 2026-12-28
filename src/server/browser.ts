@@ -29,6 +29,7 @@ class BrowserSession {
   private readonly closed = new AbortController();
   private targetId = "";
   private attached = "";
+  private pageVersion = 0;
   private networkCheck?: NetworkCheck;
   private operation: Promise<void> = Promise.resolve();
   private pending = 0;
@@ -99,10 +100,13 @@ class BrowserSession {
         return;
       }
       await this.page("Fetch.continueRequest", { requestId });
+    } else if (method === "Page.navigatedWithinDocument") {
+      this.pageVersion++;
     } else if (method === "Page.frameNavigated") {
       const frame = params?.frame as { parentId?: string; url?: string };
-      if (!frame?.parentId && frame?.url && frame.url !== "about:blank") {
-        browserUrl(frame.url);
+      if (!frame?.parentId && frame?.url) {
+        this.pageVersion++;
+        if (frame.url !== "about:blank") browserUrl(frame.url);
         logger.info("browser", "navigation.frame", { browserSessionId: this.id });
       }
     }
@@ -119,6 +123,7 @@ class BrowserSession {
     }
     return {
       sessionId: this.id,
+      pageVersion: this.pageVersion,
       status: this.stopPromise ? "stopping" : "running",
       pid: this.cdp.pid ?? null,
       currentUrl: current.url,
@@ -176,8 +181,14 @@ class BrowserSession {
     });
   }
 
-  action(input: BrowserAction) {
+  private ensurePage(version: string | undefined) {
+    if (version !== String(this.pageVersion)) throw new BrowserError("网页已切换，请等待新画面并重新点击目标位置", 409);
+  }
+
+  action(input: BrowserAction, version: string | undefined) {
     return this.run(input.action, async () => {
+      // A queued input belongs to the page the administrator actually saw.
+      this.ensurePage(version);
       switch (input.action) {
         case "back":
         case "forward": {
@@ -203,6 +214,7 @@ class BrowserSession {
         }
         case "click":
           for (const type of ["mousePressed", "mouseReleased"]) {
+            if (version !== String(this.pageVersion)) break;
             await this.page("Input.dispatchMouseEvent", { type, x: input.x, y: input.y, button: "left", clickCount: 1 });
           }
           break;
@@ -218,7 +230,7 @@ class BrowserSession {
           const { key, code, modifiers = 0 } = input;
           const text = [...key].length === 1 && !(modifiers & 7) ? key : undefined;
           await this.page("Input.dispatchKeyEvent", { type: "keyDown", key, code, modifiers, text });
-          await this.page("Input.dispatchKeyEvent", { type: "keyUp", key, code, modifiers });
+          if (version === String(this.pageVersion)) await this.page("Input.dispatchKeyEvent", { type: "keyUp", key, code, modifiers });
           break;
         }
       }
@@ -226,11 +238,13 @@ class BrowserSession {
     });
   }
 
-  screenshot() {
+  screenshot(version: string | undefined) {
     return this.run("screenshot", async () => {
+      this.ensurePage(version);
       const { data } = await this.page<{ data: string }>("Page.captureScreenshot", {
         format: "jpeg", quality: 70, captureBeyondViewport: false,
       });
+      this.ensurePage(version);
       if (!data) throw new BrowserError("截图失败，请检查 Obscura 的渲染支持", 502);
       return Buffer.from(data, "base64");
     });
@@ -381,10 +395,10 @@ browser.post("/session/network-check", async c => {
 });
 browser.post("/session/action", async c => {
   const action = actionSchema.parse(await c.req.json());
-  return c.json({ session: await session(c.req.header("X-TTS-Browser-Session")).action(action) });
+  return c.json({ session: await session(c.req.header("X-TTS-Browser-Session")).action(action, c.req.header("X-TTS-Browser-Page")) });
 });
 browser.get("/session/screenshot", async c => {
-  const image = await session(c.req.header("X-TTS-Browser-Session")).screenshot();
+  const image = await session(c.req.header("X-TTS-Browser-Session")).screenshot(c.req.header("X-TTS-Browser-Page"));
   c.header("Cache-Control", "no-store");
   c.header("Content-Type", "image/jpeg");
   return c.body(new Uint8Array(image.buffer, image.byteOffset, image.byteLength));

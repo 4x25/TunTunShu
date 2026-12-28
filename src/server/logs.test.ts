@@ -16,6 +16,21 @@ test("日志无效筛选和游标返回 400，存储不可用返回 503", async 
   expect((await logs.request("/", { method: "DELETE" })).status).toBe(503);
 });
 
+test("HEAD 验证筛选并返回 SSE 响应头，跳过订阅和心跳", async () => {
+  const timer = vi.spyOn(globalThis, "setInterval");
+  try {
+    const response = await logs.request("/stream", { method: "HEAD" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/event-stream");
+    expect(response.headers.get("x-accel-buffering")).toBe("no");
+    expect(response.body).toBeNull();
+    expect((await logs.request("/stream?level=wrong", { method: "HEAD" })).status).toBe(400);
+    expect(timer).not.toHaveBeenCalled();
+  } finally {
+    timer.mockRestore();
+  }
+});
+
 test("实时流按 ID、来源、时间和级别筛选，断开或关闭后释放订阅", async () => {
   const abort = new AbortController();
   const response = await logs.request("/stream?source=task&level=warn,error&q=ID-123&from=2020-01-01T08:00:00%2B08:00", { signal: abort.signal });

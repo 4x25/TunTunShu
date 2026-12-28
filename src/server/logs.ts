@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { logCursor, logLevels, logPageSize, logSources, type ApplicationLog } from "../shared/logs.ts";
+import { logCursor, logLevels, logPageSize, logSources, newestLogFirst, type ApplicationLog } from "../shared/logs.ts";
 import { database } from "./db/client.ts";
 import { flushLogs, logger, pendingLogs, subscribeLogs } from "./logging.ts";
 
@@ -100,6 +100,8 @@ logs.get("/stream", c => {
   c.header("Content-Type", "text/event-stream");
   c.header("Cache-Control", "no-store, no-transform");
   c.header("X-Accel-Buffering", "no");
+  // Hono routes HEAD to GET and discards its body without cancelling the stream.
+  if (c.req.method === "HEAD") return c.body(null);
   const encoder = new TextEncoder();
   const signal = c.req.raw.signal;
   let cleanup: () => void;
@@ -130,7 +132,10 @@ logs.get("/stream", c => {
       if (signal.aborted) close();
       else {
         signal.addEventListener("abort", close, { once: true });
-        for (const entry of pendingLogs().filter(matches).slice(-logPageSize)) {
+        // Use the database's tie-breaker for simultaneous entries. One extra row
+        // keeps pagination available even if the snapshot precedes the first flush.
+        const replay = pendingLogs().filter(matches).sort(newestLogFirst).slice(0, logPageSize + 1);
+        for (const entry of replay) {
           send(entry);
           if (!streams.has(close)) break;
         }

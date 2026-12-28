@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { VIEWPORT, type BrowserAction } from "../../../shared/browser";
+import { browserHeaders, VIEWPORT, type BrowserAction, type BrowserStatus } from "../../../shared/browser";
 import { apiResponse } from "../../lib/api";
 
 function point(element: HTMLElement, event: { clientX: number; clientY: number }) {
@@ -10,18 +10,33 @@ function point(element: HTMLElement, event: { clientX: number; clientY: number }
   };
 }
 
-type Props = { id: string; onAction: (action: BrowserAction) => void };
+type Props = {
+  session: Pick<BrowserStatus, "sessionId" | "pageVersion">;
+  onAction: (action: BrowserAction) => void;
+  onFrameLost: () => void;
+};
 
-export default function Viewport({ id, onAction }: Props) {
+export default function Viewport({ session: { sessionId, pageVersion }, onAction, onFrameLost }: Props) {
   const [frame, setFrame] = useState("");
+  const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
+  const [tabHint, setTabHint] = useState(false);
   const keyboard = useRef<HTMLTextAreaElement>(null);
   const image = useRef<HTMLImageElement>(null);
   const scroll = useEffectEvent(onAction);
+  function loseFrame(message: string) {
+    setFrame("");
+    setReady(false);
+    setTabHint(false);
+    setError(message);
+    onFrameLost();
+  }
+  const captureFailed = useEffectEvent(loseFrame);
+
   function commit(element: HTMLTextAreaElement) {
     const text = element.value;
     element.value = "";
-    if (text) onAction({ action: "text", text });
+    if (text && document.activeElement === element) onAction({ action: "text", text });
   }
 
   useEffect(() => {
@@ -33,7 +48,7 @@ export default function Viewport({ id, onAction }: Props) {
       try {
         if (document.hidden) return;
         const response = await apiResponse("/browser/session/screenshot", {
-          headers: { "X-TTS-Browser-Session": id }, signal,
+          headers: browserHeaders({ sessionId, pageVersion }), signal,
         });
         const blob = await response.blob();
         if (signal.aborted) return;
@@ -42,7 +57,10 @@ export default function Viewport({ id, onAction }: Props) {
         setFrame(url);
         setError("");
       } catch (reason) {
-        if (!signal.aborted) setError(reason instanceof Error ? reason.message : "暂时无法读取画面");
+        if (signal.aborted) return;
+        if (url) URL.revokeObjectURL(url);
+        url = "";
+        captureFailed(reason instanceof Error ? reason.message : "暂时无法读取画面");
       } finally {
         if (!signal.aborted) timer = setTimeout(capture, 1_200);
       }
@@ -53,12 +71,11 @@ export default function Viewport({ id, onAction }: Props) {
       clearTimeout(timer);
       if (url) URL.revokeObjectURL(url);
     };
-  }, [id]);
+  }, [sessionId, pageVersion]);
 
-  const hasFrame = !!frame;
   useEffect(() => {
     const element = image.current;
-    if (!element) return;
+    if (!ready || !element) return;
     let pending: Extract<BrowserAction, { action: "scroll" }> | undefined;
     let timer: ReturnType<typeof setTimeout>;
     function wheel(event: WheelEvent) {
@@ -81,23 +98,36 @@ export default function Viewport({ id, onAction }: Props) {
       element.removeEventListener("wheel", wheel);
       clearTimeout(timer);
     };
-  }, [hasFrame]);
+  }, [ready]);
 
   return (
     <div className="relative grid w-full place-items-center focus-within:ring-2 focus-within:ring-accent">
-      {error && <p role="alert" className="absolute top-2 rounded-lg bg-surface px-3 py-2 text-sm text-danger">{error}</p>}
+      {tabHint && <p role="status" className="pointer-events-none absolute top-2 rounded-lg bg-surface px-3 py-2 text-sm shadow">已退出输入，请点击下一个输入框</p>}
       {frame ? <img
         ref={image} src={frame} alt="Obscura 浏览器页面预览" draggable={false}
         className="block h-auto w-full max-w-[min(1024px,92dvh)] cursor-default select-none"
+        onLoad={() => setReady(true)}
+        onError={() => loseFrame("画面加载失败，正在重试…")}
         onClick={event => {
+          if (!ready) return;
+          setTabHint(false);
           keyboard.current?.focus({ preventScroll: true });
           onAction({ action: "click", ...point(event.currentTarget, event) });
         }}
-      /> : <p className="py-20 text-sm text-muted">正在获取画面…</p>}
-      <textarea
-        className="sr-only" ref={keyboard} aria-label="远程网页键盘输入，按 Escape 退出输入"
+      /> : error ? <p role="alert" className="py-20 text-sm text-danger">{error}</p> : <p className="py-20 text-sm text-muted">正在获取画面…</p>}
+      {ready && <textarea
+        className="sr-only" ref={keyboard} tabIndex={-1} aria-label="远程网页键盘输入，按 Tab 或 Escape 退出输入"
         autoComplete="off" autoCapitalize="off" spellCheck={false}
+        onBlur={event => { event.currentTarget.value = ""; }}
         onKeyDown={event => {
+          if (document.activeElement !== event.currentTarget) return;
+          // Obscura dispatches Tab but does not move the focus to the next field.
+          if (event.key === "Tab") {
+            event.preventDefault();
+            event.currentTarget.blur();
+            setTabHint(true);
+            return;
+          }
           if (event.nativeEvent.isComposing || ["Process", "Dead", "Unidentified"].includes(event.key)) return;
           if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v") return;
           event.preventDefault();
@@ -108,7 +138,7 @@ export default function Viewport({ id, onAction }: Props) {
         }}
         onCompositionEnd={event => commit(event.currentTarget)}
         onInput={event => { if (!(event.nativeEvent as InputEvent).isComposing) commit(event.currentTarget); }}
-      />
+      />}
     </div>
   );
 }
