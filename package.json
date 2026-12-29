@@ -12,6 +12,7 @@
     "build:userscript": "vite build --mode userscript",
     "build:client": "vite build --mode client",
     "build:server": "vite build --mode server",
+    "prestart": "node scripts/install-obscura.mjs",
     "start": "node dist/server/index.mjs",
     "lint": "oxlint",
     "preview": "npm run start"

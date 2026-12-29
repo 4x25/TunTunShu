@@ -79,7 +79,7 @@ export class Obscura {
     ];
     const fonts = process.env.OBSCURA_FONT_DIR?.trim();
     if (fonts) args.push("--font-dir", resolve(fonts));
-    const binary = process.env.OBSCURA_BIN?.trim() || "obscura";
+    const binary = process.env.OBSCURA_BIN?.trim() || join(process.cwd(), ".runtime", "obscura", "obscura");
     const child = spawn(binary.includes("/") ? resolve(binary) : binary, args, {
       cwd: directory,
       stdio: ["ignore", "pipe", "pipe"],
@@ -100,8 +100,14 @@ export class Obscura {
       });
     }
     this.exited = new Promise(resolve => {
-      child.once("error", () => {
-        logger.error("obscura", "process.error", { browserSessionId });
+      child.once("error", error => {
+        const spawnError = error as NodeJS.ErrnoException;
+        logger.error("obscura", "process.error", {
+          browserSessionId,
+          code: spawnError.code,
+          errno: spawnError.errno,
+          syscall: spawnError.syscall,
+        });
         if (!child.pid) resolve();
         this.onClose("process_error");
       });
