@@ -66,7 +66,8 @@ async function download(url) {
 async function install() {
   if (process.platform !== "linux") {
     if (configured) return verifyConfigured(configured);
-    fail(`仅支持 Linux 自动安装，请设置 OBSCURA_BIN（当前平台：${process.platform}）`);
+    console.log(`当前平台为 ${process.platform}，跳过 Linux Obscura 自动准备。`);
+    return;
   }
   if (configured) {
     try {
