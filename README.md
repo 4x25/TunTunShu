@@ -143,13 +143,13 @@ TTS_TEST_PG_BIN=/path/to/postgresql/bin npm test
 
 ### 部署
 
-生产启动前会通过 `scripts/install-obscura.mjs` 自动下载并校验 [Obscura](https://github.com/h4ckf0r0day/obscura/releases) 的官方 Linux x86_64 或 arm64 标准渲染版，保存到 `.runtime/obscura/` 并复用已有可执行文件。运行用户需要有网络访问 GitHub Release、可写的安装目录和执行权限。也可以通过 `OBSCURA_BIN` 指向云机预装的二进制，跳过自动下载。自编译时在 Obscura 仓库执行 `cargo build --release -p obscura-cli --bin obscura --features render`，推荐在资源充足的机器上构建。所用版本需支持 `serve --ready-file`、CDP Bearer 鉴权和 JPEG 截图（[对照源码](https://github.com/h4ckf0r0day/obscura/tree/d7f03a4f6effda4907c6ea2464120dc30bff32c5)）。
+生产启动前会通过 `scripts/install-obscura.mjs` 自动下载并校验 [Obscura](https://github.com/h4ckf0r0day/obscura/releases) 的官方 Linux x86_64 或 arm64 标准渲染版，保存到用户缓存目录并复用已有可执行文件。运行用户需要有网络访问 GitHub Release、可写的缓存目录和执行权限。也可以通过 `OBSCURA_BIN` 指向云机预装的二进制，跳过自动下载。自编译时在 Obscura 仓库执行 `cargo build --release -p obscura-cli --bin obscura --features render`，推荐在资源充足的机器上构建。所用版本需支持 `serve --ready-file`、CDP Bearer 鉴权和 JPEG 截图（[对照源码](https://github.com/h4ckf0r0day/obscura/tree/d7f03a4f6effda4907c6ea2464120dc30bff32c5)）。
 
 | 配置 | 默认值与作用 |
 | --- | --- |
 | `OBSCURA_BIN` | 可选。指定预装的 Obscura 命令或绝对路径，设置后跳过自动下载。 |
 | `TTS_OBSCURA_VERSION` | `v0.3.0`。自动下载的 Obscura Release 版本。 |
-| `TTS_OBSCURA_INSTALL_DIR` | `.runtime/obscura`。自动下载二进制的持久化目录。 |
+| `TTS_OBSCURA_INSTALL_DIR` | 可选。自动下载二进制的目录，默认使用 `$XDG_CACHE_HOME/tuntunshu/obscura` 或 `$HOME/.cache/tuntunshu/obscura`。 |
 | `OBSCURA_FONT_DIR` | 可选。中文显示为方框时，指定含中文字体的目录，支持 TTF、TTC、OTF、OTC。目录会递归加载，建议只放需要的字体。 |
 | `OBSCURA_V8_FLAGS` | `--max-old-space-size=256 --max-semi-space-size=4 --optimize-for-size`，限制 V8 老生代和新生代半空间，单位为 MiB。 |
 | `TTS_BROWSER_IDLE_MS` | `1800000`（30 分钟），最小 `60000`。状态和截图轮询不延长空闲时间。 |

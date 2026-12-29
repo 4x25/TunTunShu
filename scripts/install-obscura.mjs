@@ -6,8 +6,14 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
+try {
+  process.loadEnvFile(".env");
+} catch (error) {
+  if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) throw error;
+}
 const version = process.env.TTS_OBSCURA_VERSION?.trim() || "v0.3.0";
-const root = resolve(process.env.TTS_OBSCURA_INSTALL_DIR?.trim() || join(process.cwd(), ".runtime", "obscura"));
+const cache = process.env.XDG_CACHE_HOME?.trim() || join(process.env.HOME?.trim() || tmpdir(), ".cache");
+const root = resolve(process.env.TTS_OBSCURA_INSTALL_DIR?.trim() || join(cache, "tuntunshu", "obscura"));
 const configured = process.env.OBSCURA_BIN?.trim();
 const architecture = process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : undefined;
 const archiveName = architecture && `obscura-${architecture}-linux.tar.gz`;
@@ -47,7 +53,7 @@ async function download(url) {
     } catch (curlError) {
       if ((curlError && typeof curlError === "object" && "code" in curlError && curlError.code !== "ENOENT")) throw curlError;
     }
-    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(120_000) });
+    const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(120_000) });
     if (!response.ok || !response.body) fail(`下载失败（HTTP ${response.status}）：${url}`);
     return Buffer.from(await response.arrayBuffer());
   } finally {
@@ -60,7 +66,16 @@ async function install() {
     if (configured) return verifyConfigured(configured);
     fail(`仅支持 Linux 自动安装，请设置 OBSCURA_BIN（当前平台：${process.platform}）`);
   }
-  if (configured) return verifyConfigured(configured);
+  if (configured) {
+    try {
+      return await verifyConfigured(configured);
+    } catch (error) {
+      // Older deployments commonly kept OBSCURA_BIN=obscura from the example
+      // file. Let the managed release repair that missing PATH installation.
+      if (configured !== "obscura") throw error;
+      console.warn("OBSCURA_BIN=obscura 不可用，将准备托管的 Obscura 发布包…");
+    }
+  }
   if (!archiveName || !checksums[archiveName]) fail(`不支持的 CPU 架构：${process.arch}`);
   const target = join(root, "obscura");
   if (await executable(target)) return verifyConfigured(target);

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -79,7 +80,12 @@ export class Obscura {
     ];
     const fonts = process.env.OBSCURA_FONT_DIR?.trim();
     if (fonts) args.push("--font-dir", resolve(fonts));
-    const binary = process.env.OBSCURA_BIN?.trim() || join(process.cwd(), ".runtime", "obscura", "obscura");
+    const configuredBinary = process.env.OBSCURA_BIN?.trim();
+    const cache = process.env.XDG_CACHE_HOME?.trim() || join(process.env.HOME?.trim() || tmpdir(), ".cache");
+    const managedBinary = resolve(process.env.TTS_OBSCURA_INSTALL_DIR?.trim() || join(cache, "tuntunshu", "obscura"), "obscura");
+    const binary = configuredBinary && (configuredBinary !== "obscura" || !existsSync(managedBinary))
+      ? configuredBinary
+      : managedBinary;
     const child = spawn(binary.includes("/") ? resolve(binary) : binary, args, {
       cwd: directory,
       stdio: ["ignore", "pipe", "pipe"],
