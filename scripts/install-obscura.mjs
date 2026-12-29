@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -11,16 +11,18 @@ try {
 } catch (error) {
   if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) throw error;
 }
-const version = process.env.TTS_OBSCURA_VERSION?.trim() || "v0.3.0";
+const version = "v0.3.0";
 const cache = process.env.XDG_CACHE_HOME?.trim() || join(process.env.HOME?.trim() || tmpdir(), ".cache");
-const root = resolve(process.env.TTS_OBSCURA_INSTALL_DIR?.trim() || join(cache, "tuntunshu", "obscura"));
+const root = resolve(process.env.TTS_OBSCURA_INSTALL_DIR?.trim() || join(cache, "tuntunshu", "obscura"), version);
 const configured = process.env.OBSCURA_BIN?.trim();
 const architecture = process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : undefined;
 const archiveName = architecture && `obscura-${architecture}-linux.tar.gz`;
 const releaseBase = `https://github.com/h4ckf0r0day/obscura/releases/download/${version}`;
-const checksums = {
-  "obscura-x86_64-linux.tar.gz": "ec768f4ebe0148c32985e62114397a86974691e9f0364d14b24057aab4df1bdd",
-  "obscura-aarch64-linux.tar.gz": "36175040350220dcb4b73624b5b056aa975b6fcb4a455f1e58ace0bcf7366082",
+const releases = {
+  "v0.3.0": {
+    "obscura-x86_64-linux.tar.gz": "ec768f4ebe0148c32985e62114397a86974691e9f0364d14b24057aab4df1bdd",
+    "obscura-aarch64-linux.tar.gz": "36175040350220dcb4b73624b5b056aa975b6fcb4a455f1e58ace0bcf7366082",
+  },
 };
 
 function fail(message) {
@@ -76,6 +78,8 @@ async function install() {
       console.warn("OBSCURA_BIN=obscura 不可用，将准备托管的 Obscura 发布包…");
     }
   }
+  const checksums = releases[version];
+  if (!checksums) fail(`未配置 ${version} 发布版的 SHA-256 校验值`);
   if (!archiveName || !checksums[archiveName]) fail(`不支持的 CPU 架构：${process.arch}`);
   const target = join(root, "obscura");
   if (await executable(target)) return verifyConfigured(target);
@@ -94,8 +98,7 @@ async function install() {
     await execFileAsync("tar", ["-xzf", archive, "-C", extracted], { timeout: 30_000 });
     const unpacked = join(extracted, "obscura");
     if (!(await executable(unpacked))) fail("发布包中没有可执行的 obscura 文件");
-    const temporary = join(root, `.obscura.${process.pid}.tmp`);
-    await rm(temporary, { force: true });
+    const temporary = join(root, `.obscura.${randomUUID()}.tmp`);
     await writeFile(temporary, await readFile(unpacked), { mode: 0o755 });
     await chmod(temporary, 0o755);
     await rename(temporary, target);

@@ -82,7 +82,8 @@ export class Obscura {
     if (fonts) args.push("--font-dir", resolve(fonts));
     const configuredBinary = process.env.OBSCURA_BIN?.trim();
     const cache = process.env.XDG_CACHE_HOME?.trim() || join(process.env.HOME?.trim() || tmpdir(), ".cache");
-    const managedBinary = resolve(process.env.TTS_OBSCURA_INSTALL_DIR?.trim() || join(cache, "tuntunshu", "obscura"), "obscura");
+    const version = "v0.3.0";
+    const managedBinary = resolve(process.env.TTS_OBSCURA_INSTALL_DIR?.trim() || join(cache, "tuntunshu", "obscura"), version, "obscura");
     const binary = configuredBinary && (configuredBinary !== "obscura" || !existsSync(managedBinary))
       ? configuredBinary
       : managedBinary;

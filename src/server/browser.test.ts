@@ -313,6 +313,28 @@ describe("云端浏览器", () => {
     await start();
   });
 
+  it("记录 Obscura 创建失败的系统错误码且不记录原始错误消息", async () => {
+    browserManager.enable();
+    spawn.mockImplementationOnce((_binary, _args, options) => {
+      directory = options.cwd;
+      child = fakeProcess();
+      queueMicrotask(() => {
+        const error = Object.assign(new Error("spawn synthetic-obscura ENOENT"), {
+          code: "ENOENT", errno: -2, syscall: "spawn synthetic-obscura",
+        });
+        child.emit("error", error);
+      });
+      return child;
+    });
+    expect((await request("/start")).status).toBe(503);
+    expect(entries.find(entry => entry.event === "process.error")).toMatchObject({
+      context: { code: "ENOENT", errno: -2, syscall: "spawn synthetic-obscura" },
+    });
+    expect(JSON.stringify(entries)).not.toContain("synthetic-obscura ENOENT");
+    expect(existsSync(directory)).toBe(false);
+    await start();
+  });
+
   it("意外退出时取消在途和排队的操作，新会话不受旧进程回调影响", async () => {
     const { sessionId: id } = await start();
     const previous = Socket.current;
