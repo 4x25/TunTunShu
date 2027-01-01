@@ -27,6 +27,7 @@
     "@hono/node-server": "^2.1.1",
     "@hono/zod-validator": "^0.9.1",
     "@lobehub/icons": "^6.21.0",
+    "@monaco-editor/react": "^4.7.0",
     "@noble/hashes": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "ahooks": "^3.10.0",
@@ -38,6 +39,7 @@
     "react-dom": "^19.2.8",
     "react-router": "^8.4.0",
     "tailwindcss": "^4.3.3",
+    "typescript": "~6.0.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -55,10 +57,10 @@
     "happy-dom": "^21.0.4",
     "less": "^4.9.1",
     "lmfpd-data": "0.0.1797796594110",
+    "monaco-editor": "0.58.0",
     "openai": "^7.72.0",
     "oxlint": "^1.81.0",
     "tsx": "^4.23.13",
-    "typescript": "~6.0.2",
     "vite": "^8.3.0",
     "vitest": "^5.1.2"
   }

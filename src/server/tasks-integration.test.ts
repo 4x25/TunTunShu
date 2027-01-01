@@ -3,7 +3,7 @@ import { database } from "./db/client.ts";
 import { migrate } from "./db/migrate.ts";
 import { isolatedPostgres, pgBin } from "./db/test-postgres.ts";
 import { resources } from "./resources.ts";
-import { findTask } from "./tasks.ts";
+import { findTask, withSite } from "./tasks.ts";
 
 vi.mock("./db/client.ts", () => ({ database: vi.fn() }));
 vi.hoisted(() => {
@@ -32,6 +32,61 @@ describe.skipIf(!pgBin)("批量任务与 PostgreSQL", () => {
     await vi.waitFor(() => expect(findTask(taskId)?.done).toBe(true), { timeout: 10_000 });
     return findTask(taskId);
   }
+
+  it("uses the custom New API script before native flags, skips duplicates and isolates script failures", async () => {
+    const calls: string[] = [];
+    const ok = (data: unknown) => Response.json({ success: true, data });
+    const origin = "https://custom.example";
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      calls.push(path);
+      if (path === "/api/status") return ok({ version: "1", system_name: "New", checkin_enabled: false });
+      if (path === "/api/perf-metrics/summary") return ok({ models: [] });
+      if (path === "/api/user/self") return ok({ id: 2, username: "Account", quota: 1234, used_quota: 6 });
+      if (path === "/api/token/") return ok({ items: [], total: 0 });
+      if (path === "/reward" && init?.method === "POST") return ok({ amount: 45 });
+      throw new Error("unexpected request");
+    }));
+    const send = async (path: string, body?: unknown, status = 200) => {
+      const response = await resources.request(path, { method: path.startsWith("/sites/") ? "PATCH" : "POST", body: JSON.stringify(body) });
+      const text = await response.text();
+      let data: unknown;
+      try { data = JSON.parse(text); } catch { throw new Error(`${path} returned ${response.status}: ${text}`); }
+      expect(response.status, JSON.stringify(data)).toBe(status);
+      return data;
+    };
+    const config = { origin, name: "New", customCheckinEnabled: true };
+    await send("/sites", { ...config, customCheckinScript: "function checkin(){}" }, 400);
+    expect(await db()`select id from public.sites`).toHaveLength(0);
+    const customCheckinScript = `
+      async function supportsCheckin(site: Site, account: Account) { return account.user_id === '2'; }
+      async function isCheckedIn(site: Site, account: Account) { return account.checkin_status === 'checked'; }
+      async function checkin(site: Site, account: Account) {
+        const res = await fetch(site.origin + '/reward', { method: 'POST' });
+        return { state:'checked', quota:(await res.json()).data.amount };
+      }`;
+    const { id: siteId } = await send("/sites", { ...config, customCheckinScript }) as { id: string };
+    await withSite(siteId, async () => {});
+    await db()`insert into public.accounts(site_id,user_id,name,access_token,enabled,checkin_status)
+      values (${siteId},'1','Disabled','inactive',false,'disabled'),(${siteId},'2','Account','synthetic',true,'disabled')`;
+    expect(await batch("site-check")).toMatchObject({ success: 1 });
+    expect(await db()`select custom_checkin_supported from public.sites`).toEqual([{ custom_checkin_supported: true }]);
+    expect(await batch("account-checkin")).toMatchObject({ success: 1 });
+    expect(await send("/accounts/2/checkin")).toMatchObject({ skipped: true, checkinStatus: "checked" });
+    expect(calls.filter(path => path === "/reward")).toHaveLength(1);
+    expect(calls).not.toContain("/api/user/checkin");
+    expect(await db()`select quota,checkin_quota from public.accounts where user_id='2'`).toEqual([{ quota: "1234", checkin_quota: "45" }]);
+    await send(`/sites/${siteId}`, { name: "Oops", customCheckinScript: "function checkin( " }, 400);
+    expect(await db()`select name from public.sites`).toEqual([{ name: "New" }]);
+    await send(`/sites/${siteId}`, { customCheckinScript: customCheckinScript.replace("return account.checkin_status === 'checked'", "throw new Error(account.access_token)") });
+    expect(await send("/accounts/2/sync")).toMatchObject({ ok: false, profileOk: true, error: expect.stringContaining("[已隐藏]") });
+    expect(await send("/accounts/2/checkin")).toMatchObject({ ok: false, checkinStatus: "failed", message: expect.stringContaining("[已隐藏]") });
+    expect(await db()`select status from public.accounts where user_id='2'`).toEqual([{ status: "healthy" }]);
+    expect(JSON.stringify(await db()`select message from public.system_task_logs`)).not.toContain("synthetic");
+    await send(`/sites/${siteId}`, { customCheckinEnabled: false });
+    expect(await send("/accounts/2/checkin")).toMatchObject({ checkinStatus: "disabled" });
+    expect(calls.filter(path => path === "/reward")).toHaveLength(1);
+  });
 
   it("任务历史只保存本地结果摘要，上游返回的错误详情仅用于当次操作", async () => {
     await db()`insert into public.sites(origin,name) values ('https://site.example','New')`;

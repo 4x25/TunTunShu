@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   Button,
   Checkbox,
@@ -16,9 +16,12 @@ import { api } from "../../lib/api";
 import { defaultKeyName, isScopedAccessToken } from "../../../shared/newapi.ts";
 import { parseSiteOrigin, siteLabels, siteTypes, type SiteInfo, type SiteType, type KeyGroup } from "../../../shared/upstream";
 import { validateRequestHeaders } from "../../../shared/request-headers";
+import { checkinExample } from "../../../shared/checkin-example";
 import { headerRows, validateDraft, type HeaderDraft } from "./headerDraft";
 import { RequestHeaderEditor } from "./RequestHeaderEditor";
 import type { Row } from "./usePage";
+
+const CheckinEditor = lazy(() => import("./CheckinEditor").then(module => ({ default: module.CheckinEditor })));
 
 export type Edit = {
   path: "sites" | "accounts" | "models" | "api-keys";
@@ -58,6 +61,11 @@ export function ResourceDialog({
     return headers && typeof edit.row.request_headers_enabled === "boolean" ? headerRows(headers) : null;
   });
   const [requestHeadersEnabled, setRequestHeadersEnabled] = useState(edit.row?.request_headers_enabled === true);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [checkinEnabled, setCheckinEnabled] = useState(edit.row?.custom_checkin_enabled === true);
+  const [savedScript, setSavedScript] = useState(edit.row?.has_custom_checkin_script ? undefined : "");
+  const [script, setScript] = useState(savedScript);
+  const emptyScript = checkinEnabled && script !== undefined && !script.trim();
   const [confirmedOrigin, setConfirmedOrigin] = useState<string>();
   const headerValidation = isSite && headerDraft !== null ? validateDraft(headerDraft) : undefined;
   const requestHeaders = headerValidation?.headers;
@@ -98,6 +106,24 @@ export function ResourceDialog({
     }
     return { requestHeaders, requestHeadersEnabled };
   }
+
+  useEffect(() => {
+    if (!isSite || !advancedOpen || savedScript !== undefined || !isOpen) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void api<{ custom_checkin_script: string; custom_checkin_enabled: boolean }>(endpoint, { signal })
+      .then(site => {
+        if (signal.aborted) return;
+        if (site.custom_checkin_enabled !== !!edit.row?.custom_checkin_enabled || typeof site.custom_checkin_script !== "string")
+          throw new Error("站点配置已变更，请刷新后重试");
+        setSavedScript(site.custom_checkin_script);
+        setScript(site.custom_checkin_script);
+      })
+      .catch(cause => {
+        if (!signal.aborted) setError(cause instanceof Error ? cause.message : "加载签到脚本失败");
+      });
+    return () => controller.abort();
+  }, [isSite, isOpen, advancedOpen, savedScript, endpoint, edit.row]);
 
   useEffect(() => {
     if (!isAccount || !isOpen || edit.row || !edit.siteId) return;
@@ -144,7 +170,7 @@ export function ResourceDialog({
     !!siteOrigin && headerDraft !== null && (!requestHeadersEnabled || !!requestHeaders) &&
     (!changedOrigin || confirmedOrigin === changedOrigin)
   ));
-  const canSave = canProbe && (!isKey || !!selectedGroup) && (!isSite || !!requestHeaders);
+  const canSave = canProbe && (!isKey || !!selectedGroup) && (!isSite || (!!requestHeaders && !emptyScript));
 
   async function handle(work: () => Promise<void>) {
     setBusy(true);
@@ -170,6 +196,8 @@ export function ResourceDialog({
               siteType,
               remark: remark || null,
               ...headersPayload(),
+              customCheckinEnabled: checkinEnabled !== !!edit.row?.custom_checkin_enabled ? checkinEnabled : undefined,
+              customCheckinScript: script !== savedScript && (edit.row || checkinEnabled) ? script : undefined,
             }
           : edit.path === "accounts"
             ? {
@@ -373,18 +401,21 @@ export function ResourceDialog({
                       <Label>备注</Label>
                       <Input variant="secondary" />
                     </TextField>
-                    <Accordion hideSeparator className="min-w-0 overflow-hidden rounded-2xl border border-border">
+                    <Accordion hideSeparator className="min-w-0 overflow-hidden rounded-2xl border border-border"
+                      onExpandedChange={keys => setAdvancedOpen(keys.has("advanced-settings"))}>
                       <Accordion.Item id="advanced-settings">
                         <Accordion.Heading>
                           <Accordion.Trigger aria-label="高级设置"
                             className="group w-full justify-start rounded-2xl px-3 font-medium">
                             高级设置
-                            <span className="ml-auto text-xs font-normal group-aria-expanded:invisible">
+                            <span className="ml-auto flex flex-wrap justify-end gap-x-2 text-xs font-normal group-aria-expanded:invisible">
                               {headerValidation?.error ? (
                                 <span className="text-danger">请求头配置有误</span>
                               ) : requestHeadersEnabled ? (
                                 <span className="text-accent">请求头覆盖已启用</span>
                               ) : hasHeaders && <span className="text-muted">请求头覆盖已关闭</span>}
+                              {emptyScript ? <span className="text-danger">签到脚本为空</span>
+                                : checkinEnabled && <span className="text-accent">自定义签到已启用</span>}
                             </span>
                             <Accordion.Indicator className="ms-0 text-muted" />
                           </Accordion.Trigger>
@@ -395,6 +426,13 @@ export function ResourceDialog({
                               <RequestHeaderEditor draft={headerDraft} validation={headerValidation} disabled={busy}
                                 enabled={requestHeadersEnabled} onEnabledChange={setRequestHeadersEnabled} onChange={setHeaderDraft} />
                             )}
+                            {advancedOpen && <Suspense fallback={<p className="mt-3 text-sm text-muted">正在加载签到编辑器…</p>}>
+                              <CheckinEditor enabled={checkinEnabled} disabled={busy}
+                                value={script} onChange={setScript} onEnabledChange={enabled => {
+                                  if (enabled && script === "") setScript(checkinExample);
+                                  setCheckinEnabled(enabled);
+                                }} />
+                            </Suspense>}
                           </Accordion.Body>
                         </Accordion.Panel>
                       </Accordion.Item>

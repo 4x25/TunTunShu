@@ -97,6 +97,52 @@ describe.skipIf(!pgBin)("Sub2API account lifecycle on PostgreSQL", () => {
     return api(`/tasks/${taskId}`);
   }
 
+  it("runs custom check-in on Sub2API with full records and current tokens, retains the draft when disabled", async () => {
+    const source = `
+      function verify(site: Site, account: Account) {
+        if (site.name !== 'Custom' || site.remark !== 'example' || site.site_type !== 'sub2api' ||
+            site.id !== account.site_id || !site.custom_checkin_enabled || !(site.created_at instanceof Date) ||
+            account.name !== 'Test' || account.user_id !== '7' || account.quota !== '8125000' ||
+            !account.access_token || !account.refresh_token || !(account.updated_at instanceof Date)) throw new Error('missing fields');
+      }
+      async function supportsCheckin(site: Site, account: Account) { verify(site, account); return true; }
+      async function isCheckedIn(site: Site, account: Account) {
+        verify(site, account);
+        return account.checkin_status === 'checked';
+      }
+      async function checkin(site: Site, account: Account): Promise<CheckinResult> {
+        verify(site, account);
+        if (account.access_token !== 'jwt-2' || account.refresh_token !== 'rt-2') throw new Error('stale token');
+        return {state:'checked', quota:502, message:'签到奖励已到账'};
+      }`;
+    await api("/sites/1", "PATCH", { customCheckinEnabled: true, customCheckinScript: source, remark: "example" });
+    await withSite("1", async () => {});
+    expect(await db()`select custom_checkin_supported from public.sites`).toEqual([{ custom_checkin_supported: null }]);
+    await enroll();
+    expect((await api("/accounts")).items[0]).toMatchObject({ site_checkin_enabled: true, checkin_status: "unchecked" });
+    expect(await api("/sites/1/health-check", "POST")).toMatchObject({ ok: true });
+    expect(await db()`select status_data->'checkin_enabled' as builtin,custom_checkin_supported from public.sites`)
+      .toEqual([{ builtin: false, custom_checkin_supported: true }]);
+    await db()`update public.accounts set access_token_expires_at=now()`;
+    expect(await api("/accounts/1/checkin", "POST")).toMatchObject({ ok: true, message: "签到奖励已到账" });
+    expect(rotations).toBe(2);
+    expect(await batch("account-sync")).toMatchObject({ success: 1 });
+    expect((await api("/accounts")).items[0]).toMatchObject({ checked_today: true, checkin_quota: "502", used_quota: "1234567" });
+    expect(await batch("account-checkin")).toMatchObject({ skipped: 1 });
+    await db()`update public.accounts set checkin_status='unchecked'`;
+    expect(await batch("account-checkin")).toMatchObject({ success: 1 });
+    await api("/sites", "POST", { origin, siteType: "sub2api", detectedName: "Quick entry" });
+    await withSite("1", async () => {});
+    expect(await api("/sites/1")).toMatchObject({ custom_checkin_enabled: true, custom_checkin_script: source });
+    expect(await api("/sites/1?summary=true")).not.toHaveProperty("custom_checkin_script");
+    expect((await api("/sites?includeRequestHeaders=true")).items[0]).not.toHaveProperty("custom_checkin_script");
+    await api("/sites/1", "PATCH", { customCheckinEnabled: false });
+    await withSite("1", async () => {});
+    expect(await api("/sites/1")).toMatchObject({ custom_checkin_enabled: false, custom_checkin_script: source });
+    expect((await api("/accounts")).items[0].site_checkin_enabled).toBe(false);
+    expect(await api("/accounts/1/checkin", "POST")).toMatchObject({ skipped: true, checkinStatus: "disabled" });
+  });
+
   it("uses the site's overrides for enrollment, renewal, Key operations and model sync, then clears them", async () => {
     const requestHeaders = { "X-Site": "synthetic-header", "User-Agent": "custom-client" };
     expect(await api("/sites/1")).toMatchObject({ request_headers: {}, request_headers_enabled: false });

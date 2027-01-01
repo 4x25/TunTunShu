@@ -26,6 +26,19 @@ npm start
 
 展开站点表单底部的「高级设置」，可在「请求头覆盖」中逐行编辑或切换到 JSON 模式，例如 `{"User-Agent":"MyClient/1.0","X-Source":"admin"}`。名称按大小写不敏感匹配，值须为字符串。新站点默认关闭覆盖。右侧开关控制是否使用这些请求头。要清空配置，删除全部行或填写 `{}` 后保存。
 
+同一面板还可开启「自定义签到」，使用 Monaco Editor 编写 TypeScript 的 `supportsCheckin(site, account)`、`isCheckedIn(site, account)` 和 `checkin(site, account)`。三个函数都接收站点与账号的完整数据库记录。`Site`、`Account`、`CheckinResult` 类型会自动补全。脚本默认示例使用 New API 的签到接口；其他上游请按实际协议调整。自定义签到对 New API 和 Sub2API 均生效，关闭开关后恢复站点类型对应的内置行为，已保存脚本仍保留。站点检测调用签到能力判断，账号检测同步今日签到状态，手动和批量签到执行同一组函数。
+
+Monaco 从 `https://g.alicdn.com/code/lib/monaco-editor/0.58.0/min/vs` 按需加载。管理员保存的脚本会由服务端使用 TypeScript 编译，并在 Node.js 进程中直接执行；账号对象包含访问和刷新令牌。脚本可以调用 Node.js 与网络 API，请只运行自己编写并信任的代码。
+
+升级已有数据库时，为 `public.sites` 直接添加以下列；均为向前兼容的可空或带默认值字段，不改写现有站点数据：
+
+```sql
+ALTER TABLE public.sites
+  ADD COLUMN IF NOT EXISTS custom_checkin_enabled boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS custom_checkin_script text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS custom_checkin_supported boolean;
+```
+
 管理页通过 `GET /api/sites?includeRequestHeaders=true` 随站点列表读取已保存的请求头和开关状态，编辑时直接使用该行数据。请求头值在列表响应和编辑表单中均为明文，变更 Origin 时请核对接收地址。
 
 「自动识别」使用表单中当前启用的请求头。启用并保存后，管理台服务端对该站点的检测、账号与 Key 操作、签到、令牌续期、模型同步和诊断都会使用这些请求头。

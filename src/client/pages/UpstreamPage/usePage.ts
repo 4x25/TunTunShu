@@ -13,6 +13,8 @@ export interface Row {
   remark?: string;
   request_headers?: RequestHeaders;
   request_headers_enabled?: boolean;
+  custom_checkin_enabled?: boolean;
+  has_custom_checkin_script?: boolean;
   site_id?: string;
   site_type?: SiteType;
   site_origin?: string;

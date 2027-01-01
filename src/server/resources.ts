@@ -22,7 +22,8 @@ import {
   type AccountAuth,
   type AccountCredential,
 } from "./newapi.ts";
-import { checkinSnapshot, directCheckin, today } from "./checkin.ts";
+import { checkinSnapshot, directCheckin, today, type CheckinResult } from "./checkin.ts";
+import { compileCheckin, loadCustomCheckin, runCustomCheckin, syncCustomCheckin } from "./custom-checkin.ts";
 import { fetchPerf, rowPerf } from "./perf.ts";
 import { endpointTypes, fingerprintStreamType, type FingerprintEvent } from "../shared/model-diagnostics.ts";
 import { isScopedAccessToken, selectableGroup } from "../shared/newapi.ts";
@@ -63,6 +64,8 @@ const siteForm = z.object({
   enabled,
   requestHeaders: requestHeaders.optional(),
   requestHeadersEnabled: z.boolean().optional(),
+  customCheckinEnabled: z.boolean().optional(),
+  customCheckinScript: z.string().max(100_000).optional(),
 });
 const accountForm = z.object({
   siteId: id,
@@ -118,7 +121,7 @@ const keyPatch = z.union([z.strictObject({ enabled: z.boolean() }), keyForm]);
 class Missing extends Error {}
 class Conflict extends Error {}
 class Invalid extends Error {}
-type Site = { origin: string; site_type: SiteType; request_headers: RequestHeaders };
+type Site = { origin: string; site_type: SiteType; request_headers: RequestHeaders; custom_checkin_enabled: boolean };
 type ManagedAccount = AccountSession & Site & { checkin_enabled: boolean | null };
 async function json(request: Request): Promise<unknown> {
   return request.json().catch(() => null);
@@ -126,7 +129,7 @@ async function json(request: Request): Promise<unknown> {
 
 async function loadSite(siteId: string) {
   const db = database();
-  const [site] = await db<Site[]>`select s.origin,s.site_type,${activeRequestHeaders(db)} as request_headers
+  const [site] = await db<Site[]>`select s.origin,s.site_type,s.custom_checkin_enabled,${activeRequestHeaders(db)} as request_headers
     from public.sites s where s.id=${siteId}`;
   if (!site) throw new Missing("站点不存在");
   return site;
@@ -136,7 +139,7 @@ async function accountAuth(accountId: string) {
   const db = database();
   const [row] = await db<ManagedAccount[]>`select a.id,s.origin,s.site_type,a.user_id,a.access_token,a.refresh_token,a.site_id,
     a.credential_version,a.access_token_expires_at,a.token_refreshed_at,a.auth_error,
-    s.status_data->'checkin_enabled' as checkin_enabled,${activeRequestHeaders(db)} as request_headers
+    s.custom_checkin_enabled,s.status_data->'checkin_enabled' as checkin_enabled,${activeRequestHeaders(db)} as request_headers
     from public.accounts a join public.sites s on s.id=a.site_id where a.id=${accountId}`;
   if (!row) throw new Missing("账号不存在");
   return row;
@@ -354,6 +357,17 @@ async function detectSite(siteId: string) {
     // Upstream error messages may echo credentials or request data. Persist only local summaries.
     await tx`insert into public.system_task_logs(task_type,status,site_id,message) values ('site_health_check',${healthy ? "success" : "failed"},${siteId},${healthy ? `perf=${perf.state}` : "站点检测失败"})`;
   });
+  if (site.custom_checkin_enabled) {
+    try {
+      const script = await loadCustomCheckin(siteId);
+      const supported = script ? await script.supportsCheckin() : null;
+      await db`update public.sites set custom_checkin_supported=${supported} where id=${siteId} and custom_checkin_enabled`;
+    } catch (cause) {
+      // A broken probe must not disable check-in or change the site's connectivity status.
+      await db`update public.sites set custom_checkin_supported=null where id=${siteId} and custom_checkin_enabled`;
+      return { ok: false, status, error: error ?? `签到检测失败：${detectionError(cause, site.request_headers)}` };
+    }
+  }
   return { ok: !!healthy, status, error };
 }
 
@@ -383,12 +397,16 @@ for (const [index, route] of names.entries()) {
     // The userscript also searches sites, but only the admin editor needs the stored overrides.
     const siteHeaders = q.includeRequestHeaders === "true" ? db`,s.request_headers,s.request_headers_enabled` : db``;
     const columns = [
-      db`s.id,s.name,s.origin,s.site_type,s.enabled,s.status,s.remark${siteHeaders}`,
-      db`a.id,a.site_id,s.site_type,a.user_id,a.name,a.enabled,a.status,a.auth_error,a.quota,a.used_quota,a.checkin_status,a.checkin_date,a.checkin_quota,
+      db`s.id,s.name,s.origin,s.site_type,s.enabled,s.status,s.remark,s.custom_checkin_enabled,
+         s.custom_checkin_script <> '' as has_custom_checkin_script${siteHeaders}`,
+      db`a.id,a.site_id,s.site_type,a.user_id,a.name,a.enabled,a.status,a.auth_error,a.quota,a.used_quota,
+        case when s.custom_checkin_enabled and s.custom_checkin_supported is not false and a.checkin_status='disabled'
+          then 'unknown' else a.checkin_status end as checkin_status,a.checkin_date,a.checkin_quota,
         coalesce(a.checkin_status='checked' and a.checkin_date=${today()},false) as checked_today,
         (select message from public.system_task_logs where account_id=a.id and task_type='account_checkin' order by id desc limit 1) as checkin_message,
         s.name as site_name,s.origin as site_origin,
-        case when s.site_type='sub2api' then 'false'::jsonb else s.status_data->'checkin_enabled' end as site_checkin_enabled,
+        case when s.custom_checkin_enabled then to_jsonb(s.custom_checkin_supported)
+          when s.site_type='sub2api' then 'false'::jsonb else s.status_data->'checkin_enabled' end as site_checkin_enabled,
         case when s.site_type='sub2api' then to_jsonb(${sub.quotaPerUnit}::int) else s.status_data->'quota_per_unit' end as quota_per_unit`,
       db`k.id,k.account_id,a.name as account_name,a.site_id,s.name as site_name,s.site_type,k.name,k.status,k.upstream_status,coalesce(k.upstream_status=1,false) as enabled,case when length(k.key)>12 then left(k.key,4)||'…'||right(k.key,4) else '••••' end as masked_key`,
       db`u.*,k.name as api_key_name,k.account_id,a.name as account_name,a.site_id,s.name as site_name,s.site_type,m.name as mapped_name,s.id as perf_site_id`,
@@ -444,6 +462,25 @@ for (const [index, route] of names.entries()) {
 
 type SiteHeaders = Pick<z.infer<typeof siteForm>, "requestHeaders" | "requestHeadersEnabled">;
 
+async function saveCustomCheckin(tx: TransactionSql, siteId: string, form: Partial<z.infer<typeof siteForm>>) {
+  if (form.customCheckinEnabled === undefined && form.customCheckinScript === undefined) return;
+  const [previous] = await tx`select custom_checkin_script,custom_checkin_enabled from public.sites where id=${siteId} for update`;
+  const enabled = form.customCheckinEnabled ?? previous.custom_checkin_enabled;
+  const source = form.customCheckinScript ?? previous.custom_checkin_script;
+  if (enabled === previous.custom_checkin_enabled && source === previous.custom_checkin_script) return;
+  if (enabled) {
+    try {
+      await compileCheckin(source);
+    } catch (cause) {
+      throw new Invalid(`签到脚本有误：${cause instanceof Error ? cause.message : "编译失败"}`);
+    }
+  }
+  await tx`update public.sites set custom_checkin_enabled=${enabled},custom_checkin_script=${source},
+    custom_checkin_supported=null where id=${siteId}`;
+  if (enabled || previous.custom_checkin_enabled)
+    await tx`update public.accounts set checkin_status='unknown',checkin_date=null,checkin_quota=null where site_id=${siteId}`;
+}
+
 // Clients that only supply a header map expect a nonempty map to take effect.
 function headersEnabled({ requestHeaders, requestHeadersEnabled }: SiteHeaders) {
   return requestHeadersEnabled ?? (requestHeaders && Object.keys(requestHeaders).length > 0);
@@ -460,7 +497,7 @@ function probeSite(form: SiteHeaders & { origin: string }) {
 resources.get("/sites/:id", async (c) => {
   const siteId = id.parse(c.req.param("id"));
   const db = database();
-  const detail = c.req.query("summary") === "true" ? db`` : db`,request_headers,request_headers_enabled`;
+  const detail = c.req.query("summary") === "true" ? db`` : db`,request_headers,request_headers_enabled,custom_checkin_enabled,custom_checkin_script`;
   const [site] = await db`select id,name,origin,site_type${detail} from public.sites where id=${siteId}`;
   if (!site) throw new Missing("站点不存在");
   return c.json(site);
@@ -480,14 +517,18 @@ resources.post("/sites", async (c) => {
   const siteType = form.siteType ?? info?.siteType ?? "new_api";
   const useHeaders = headersEnabled(form);
   const db = database();
-  const [row] = await db`insert into public.sites(origin,name,site_type,remark,request_headers,request_headers_enabled)
+  const row = await db.begin(async tx => {
+    const [site] = await tx`insert into public.sites(origin,name,site_type,remark,request_headers,request_headers_enabled)
       values(${form.origin},${name},${siteType},${form.remark ?? null},${db.json(form.requestHeaders ?? {})},${useHeaders ?? false})
       on conflict(origin) do update set name=coalesce(${form.name ?? null},public.sites.name),
         remark=coalesce(${form.remark ?? null},public.sites.remark),
         request_headers=case when ${form.requestHeaders !== undefined} then excluded.request_headers else public.sites.request_headers end,
         request_headers_enabled=coalesce(${useHeaders ?? null},public.sites.request_headers_enabled)
       where ${!form.siteType} or public.sites.site_type=excluded.site_type returning id`;
-  if (!row) throw new Conflict("该地址已录入为其他站点类型，请先编辑站点");
+    if (!site) throw new Conflict("该地址已录入为其他站点类型，请先编辑站点");
+    await saveCustomCheckin(tx, site.id, form);
+    return site;
+  });
   void withSite(row.id, () => detectSite(row.id)).catch(() => undefined);
   return c.json({ success: true, id: row.id });
 });
@@ -528,10 +569,12 @@ resources.patch("/sites/:id", async (c) => {
       const fields = Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined));
       if (Object.keys(fields).length)
         await tx`update public.sites set ${tx(fields)} where id=${siteId}`;
+      await saveCustomCheckin(tx, siteId, form);
       return { id: siteId };
     });
   });
-  if (form.origin || form.siteType || form.requestHeaders || form.requestHeadersEnabled !== undefined)
+  if (form.origin || form.siteType || form.requestHeaders || form.requestHeadersEnabled !== undefined ||
+    form.customCheckinEnabled !== undefined || form.customCheckinScript !== undefined)
     void withSite(siteId, () => detectSite(siteId)).catch(() => undefined);
   return c.json(row);
 });
@@ -759,7 +802,7 @@ async function accountSync(accountId: string, models: "new" | "all" | "skip" = "
         await db`update public.accounts set status='healthy',auth_error=null,quota=${data.quota},used_quota=${used},profile=${db.json({ username: data.username })},last_synced_at=now()
           where id=${accountId} and credential_version=${auth.credential_version} and user_id=${auth.user_id}
           and (auth_error is distinct from 'manual_required' or ${auth.site_type}::text='new_api')`;
-        if (auth.site_type === "sub2api") return;
+        if (auth.custom_checkin_enabled || auth.site_type === "sub2api") return;
         const snapshot = await checkinSnapshot(auth);
         if (snapshot)
           await db.begin(async (tx) => {
@@ -781,6 +824,14 @@ async function accountSync(accountId: string, models: "new" | "all" | "skip" = "
     verified.then(({ auth }) => syncKeys(accountId, auth)),
   ]);
   const keySync = result[1].status === "fulfilled" ? result[1].value : null;
+  let checkinError: string | undefined;
+  if (auth.custom_checkin_enabled && result[0].status === "fulfilled") {
+    try {
+      await syncCustomCheckin(auth.site_id, auth.id);
+    } catch (cause) {
+      checkinError = detectionError(cause, auth.request_headers, auth.access_token);
+    }
+  }
   // Removed keys can cascade to their models.
   let modelsMayHaveChanged = !!keySync?.removedKeys;
   if (keySync && models !== "skip") {
@@ -798,8 +849,9 @@ async function accountSync(accountId: string, models: "new" | "all" | "skip" = "
         modelsMayHaveChanged = true;
     }
   }
-  const ok = result.every((part) => part.status === "fulfilled");
+  const ok = !checkinError && result.every((part) => part.status === "fulfilled");
   const failures = new Map<string, string[]>();
+  if (checkinError) failures.set(checkinError, ["签到状态"]);
   for (const [phase, part] of [
     ["账号资料", result[0]],
     ["Key 同步", result[1]],
@@ -1095,23 +1147,29 @@ for (const table of ["sites", "accounts"])
   });
 
 async function checkinAccount(accountId: string) {
-  const auth = await accountAuth(accountId);
-  if (auth.site_type === "sub2api")
+  let auth = await accountAuth(accountId);
+  if (!auth.custom_checkin_enabled && auth.site_type === "sub2api")
     return { ok: false, skipped: true, checkinStatus: "disabled", message: "站点未开放签到" };
   const db = database();
-  const result =
-    auth.checkin_enabled === false
-      ? { state: "disabled" as const }
-      : await directCheckin(auth);
-  const quota =
-    result.state === "checked"
-      ? await newApi(auth, "/api/user/self")
-          .then((value) => profile.safeParse(value).data)
-          .catch(() => undefined)
-      : undefined;
+  let result: CheckinResult & { alreadyChecked?: boolean };
+  if (auth.custom_checkin_enabled) {
+    try {
+      const script = await loadCustomCheckin(auth.site_id, auth.id);
+      if (!script) throw new Error("账号不存在");
+      auth = { ...auth, ...script.account };
+      result = await runCustomCheckin(script);
+    } catch (cause) {
+      result = { state: "failed", message: detectionError(cause, auth.request_headers, auth.access_token) };
+    }
+  } else {
+    result = auth.checkin_enabled === false ? { state: "disabled" } : await directCheckin(auth);
+  }
+  const quota = result.state === "checked"
+    ? await verifiedAccount(auth).then(({ profile, usedQuota }) => ({ ...profile, used_quota: usedQuota })).catch(() => undefined)
+    : undefined;
   const record = result.state === "checked" ? result.record : undefined;
   const status =
-    result.state === "checked"
+    result.state === "checked" && !result.alreadyChecked
       ? "success"
       : result.state === "failed"
         ? "failed"
@@ -1125,16 +1183,18 @@ async function checkinAccount(accountId: string) {
   const message =
     result.state === "failed" && result.message
       ? `上游签到失败：${result.message}`
-      : messages[result.state];
+      : result.message || messages[result.state];
   await db.begin(async (tx) => {
     const updated =
       await tx`update public.accounts set checkin_status=${result.state},
       checkin_date=coalesce(${record?.checkin_date ?? null},checkin_date),
       checkin_quota=case when ${result.state}::text='checked' then ${record?.quota_awarded ?? null} else checkin_quota end,
       quota=coalesce(${quota?.id === auth.user_id ? quota.quota : null},quota),
-      used_quota=coalesce(${quota?.id === auth.user_id ? quota.used_quota : null},used_quota)
-      where id=${accountId} and user_id=${auth.user_id} and access_token=${auth.access_token}`;
-    if (updated.count && result.state === "disabled")
+      used_quota=coalesce(${quota?.id === auth.user_id ? quota.used_quota ?? null : null},used_quota)
+      where id=${accountId} and user_id=${auth.user_id} and credential_version=${auth.credential_version}`;
+    if (updated.count && auth.custom_checkin_enabled && result.state !== "failed")
+      await tx`update public.sites set custom_checkin_supported=${result.state !== "disabled"} where id=${auth.site_id} and custom_checkin_enabled`;
+    if (updated.count && !auth.custom_checkin_enabled && result.state === "disabled")
       await tx`update public.sites set status_data=coalesce(status_data,'{}'::jsonb)||'{"checkin_enabled":false}'::jsonb where id=${auth.site_id} and origin=${auth.origin}`;
     await tx`insert into public.system_task_logs(task_type,status,site_id,account_id,message) values ('account_checkin',${status},${auth.site_id},${accountId},${messages[result.state]})`;
   });
@@ -1187,11 +1247,11 @@ resources.post("/tasks/:kind", async (c) => {
           await modelSync(itemId);
           return "success";
         case "account-checkin": {
-          const [account] = await db`select s.site_type,a.checkin_status,a.checkin_date from public.accounts a
+          const [account] = await db`select s.site_type,s.custom_checkin_enabled,a.checkin_status,a.checkin_date from public.accounts a
             join public.sites s on s.id=a.site_id where a.id=${itemId}`;
-          if (!account || account.site_type === "sub2api" ||
+          if (!account || (!account.custom_checkin_enabled && account.site_type === "sub2api") ||
               (account.checkin_status === "checked" && account.checkin_date === today())) return "skipped";
-          if (!checkedSites.has(siteId)) {
+          if (!account.custom_checkin_enabled && !checkedSites.has(siteId)) {
             checkedSites.add(siteId);
             const [site] =
               await db`select status_data from public.sites where id=${siteId}`;

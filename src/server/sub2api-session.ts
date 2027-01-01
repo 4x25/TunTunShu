@@ -50,14 +50,14 @@ export async function enrollSub(
   if (existing && user.id !== existing.user_id)
     throw new UpstreamError(409, "user_mismatch", "令牌所属用户不匹配，请为该用户新增账号");
   return db.begin(async tx => {
-    const [site] = await tx`select id from public.sites where id=${siteId} and origin=${origin}
+    const [site] = await tx`select id,custom_checkin_enabled from public.sites where id=${siteId} and origin=${origin}
       and site_type='sub2api' for update`;
     if (!site) throw new UpstreamError(409, "site_changed", "站点已变更，请重新选择后提交");
     const consumed = await tx`delete from public.sub2api_enrollments where site_id=${siteId}
       and fingerprint=${fingerprint} and access_token=${pair.access_token}`;
     if (!consumed.count) throw new UpstreamError(409, "account_changed", "凭据已变更，请重新检测账号");
     const values = { ...pair, quota: user.quota, status: "healthy", auth_error: null,
-      refresh_retry_at: null, checkin_status: "disabled" };
+      refresh_retry_at: null, checkin_status: site.custom_checkin_enabled ? "unknown" : "disabled" };
     const [row] = existing
       ? await tx`update public.accounts set ${tx(values)},credential_version=credential_version+1,
           name=coalesce(${name ?? null},name) where id=${existing.id} and user_id=${user.id}
@@ -70,7 +70,7 @@ export async function enrollSub(
   });
 }
 
-async function renew<T extends AccountSession>(account: T, rejected = false): Promise<T> {
+export async function ensureSubSession<T extends AccountSession>(account: T, rejected = false): Promise<T> {
   if (account.auth_error === "manual_required") throw sub.loginFailed();
   if (!rejected && account.access_token &&
       !sub.renewalDue(account.access_token_expires_at, account.token_refreshed_at)) return account;
@@ -120,14 +120,14 @@ async function renew<T extends AccountSession>(account: T, rejected = false): Pr
 
 // Only read operations can be replayed. A write uses the session returned by verification.
 export async function readSub<T extends AccountSession, R>(account: T, read: (session: T) => Promise<R>) {
-  let current = await renew(account);
+  let current = await ensureSubSession(account);
   try {
     try {
       return await read(current);
     } catch (error) {
       if (!(error instanceof UpstreamError) || error.code !== "jwt_expired" ||
           current.access_token !== account.access_token) throw error;
-      current = await renew(current, true);
+      current = await ensureSubSession(current, true);
       return await read(current);
     }
   } catch (error) {

@@ -14,6 +14,8 @@ export async function createBusinessTables(tx: TransactionSql) {
       id bigserial primary key, origin text not null unique, name text not null, remark text,
       request_headers jsonb not null default '{}'::jsonb,
       request_headers_enabled boolean not null default false,
+      custom_checkin_enabled boolean not null default false,
+      custom_checkin_script text not null default '', custom_checkin_supported boolean,
       enabled boolean not null default true, status text not null default 'unknown',
       status_data jsonb, perf_metrics jsonb, last_checked_at timestamptz)`;
   await tx`create table public.accounts (
