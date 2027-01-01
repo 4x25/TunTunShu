@@ -96,7 +96,9 @@ async function install() {
     if (digest !== checksums[archiveName]) fail(`SHA-256 校验失败：${digest}`);
     await writeFile(archive, data, { mode: 0o600 });
     await mkdir(extracted, { mode: 0o700 });
-    await execFileAsync("tar", ["-xzf", archive, "-C", extracted], { timeout: 30_000 });
+    // Hostless may run as root without CAP_CHOWN. Ignore archive ownership so
+    // extracting the signed release works in its restricted container too.
+    await execFileAsync("tar", ["--no-same-owner", "-xzf", archive, "-C", extracted], { timeout: 30_000 });
     const unpacked = join(extracted, "obscura");
     if (!(await executable(unpacked))) fail("发布包中没有可执行的 obscura 文件");
     const temporary = join(root, `.obscura.${randomUUID()}.tmp`);
