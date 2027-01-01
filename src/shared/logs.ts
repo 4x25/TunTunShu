@@ -1,5 +1,5 @@
 export const logLevels = ["debug", "info", "warn", "error"] as const;
-export const logSources = ["server", "api", "database", "task", "gateway", "browser", "obscura"] as const;
+export const logSources = ["server", "api", "database", "task", "gateway", "browser"] as const;
 
 export type LogLevel = (typeof logLevels)[number];
 export type LogSource = (typeof logSources)[number];

@@ -12,7 +12,6 @@
     "build:userscript": "vite build --mode userscript",
     "build:client": "vite build --mode client",
     "build:server": "vite build --mode server",
-    "prestart": "node scripts/install-obscura.mjs",
     "start": "node dist/server/index.mjs",
     "lint": "oxlint",
     "preview": "npm run start"
@@ -32,8 +31,10 @@
     "@tailwindcss/vite": "^4.3.3",
     "ahooks": "^3.10.0",
     "ai": "^7.0.187",
+    "cloakbrowser": "^0.8.1",
     "hono": "^4.13.8",
     "lmfpd-sdk": "^0.4.0",
+    "playwright-core": "^1.65.2",
     "postgres": "^4.2.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",

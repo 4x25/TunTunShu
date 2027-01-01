@@ -1,7 +1,7 @@
 import { Moon, Sun, Sparkles, ArrowRightFromSquare } from "@gravity-ui/icons";
 import { Button } from "@heroui/react";
 import { useState } from "react";
-import { NavLink, Outlet, Link as RouterLink } from "react-router";
+import { NavLink, Outlet, Link as RouterLink, useLocation } from "react-router";
 import { useTheme } from "../hooks/useTheme";
 import { logout } from "../lib/api";
 import type { UpstreamListCache } from "../pages/UpstreamPage/usePage";
@@ -9,9 +9,10 @@ import type { UpstreamListCache } from "../pages/UpstreamPage/usePage";
 export default function AppLayout() {
   const { theme, toggleTheme } = useTheme();
   const [upstreamListCache] = useState<UpstreamListCache>(() => new Map());
+  const isBrowserPage = useLocation().pathname === "/browser";
 
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div className={isBrowserPage ? "flex h-dvh flex-col overflow-hidden" : "flex min-h-dvh flex-col"}>
       <header className="border-b border-separator">
         <div className="mx-auto flex w-full max-w-[1800px] flex-wrap items-center gap-4 px-4 py-3">
           <RouterLink
@@ -71,7 +72,9 @@ export default function AppLayout() {
           </Button>
         </div>
       </header>
-      <main className="mx-auto w-full max-w-[1800px] flex-1 px-4 py-5">
+      <main className={isBrowserPage
+        ? "flex min-h-0 w-full max-w-none flex-1 px-2 py-2"
+        : "mx-auto w-full max-w-[1800px] flex-1 px-4 py-5"}>
         <Outlet context={upstreamListCache} />
       </main>
     </div>

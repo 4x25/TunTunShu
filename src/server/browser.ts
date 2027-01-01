@@ -1,16 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { isIP } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { buildLaunchOptions, CloakBrowserLicenseError, guardBrowser, licenseErrorFrom } from "cloakbrowser";
+import { chromium, type Browser, type BrowserContext, type BrowserServer, type Page, type Route } from "playwright-core";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { VIEWPORT, type BrowserAction, type BrowserStatus, type NetworkCheck } from "../shared/browser.ts";
-import { Obscura, type CdpEvent } from "./browser-cdp.ts";
 import { BrowserError, browserUrl, validateBrowserUrl } from "./browser-url.ts";
+import { createBrowserEgressProxy, type BrowserEgressProxy } from "./browser-proxy.ts";
 import { logger } from "./logging.ts";
-import { FIXED_USER_AGENT } from "./request-headers.ts";
 
-type History = { entries: { url: string; title: string }[]; currentIndex: number };
+type History = { url: string; title: string }[];
 const traceUrl = "https://www.cloudflare.com/cdn-cgi/trace";
 
 function readTrace(value: unknown) {
@@ -21,14 +24,38 @@ function readTrace(value: unknown) {
   return { ip, agent };
 }
 
+async function processTreeMemory(rootPid: number) {
+  const visited = new Set<number>();
+  let rssKb = 0;
+  let peakKb = 0;
+  async function visit(pid: number): Promise<void> {
+    if (visited.has(pid)) return;
+    visited.add(pid);
+    const status = await readFile(`/proc/${pid}/status`, "utf8").catch(() => "");
+    if (!status) return;
+    rssKb += Number(/^VmRSS:\s+(\d+)/m.exec(status)?.[1]) || 0;
+    peakKb += Number(/^VmHWM:\s+(\d+)/m.exec(status)?.[1]) || 0;
+    const children = await readFile(`/proc/${pid}/task/${pid}/children`, "utf8").catch(() => "");
+    for (const child of children.trim().split(/\s+/).filter(Boolean)) await visit(Number(child));
+  }
+  await visit(rootPid);
+  return { rssKb, peakKb, processCount: visited.size };
+}
+
 class BrowserSession {
   readonly id = randomUUID();
   private readonly startedAt = new Date().toISOString();
   private lastUsedAt = Date.now();
-  private readonly cdp: Obscura = new Obscura(this.id, event => this.onEvent(event), reason => void this.stop(reason));
   private readonly closed = new AbortController();
-  private targetId = "";
-  private attached = "";
+  private readonly history: History = [{ url: "about:blank", title: "" }];
+  private historyIndex = 0;
+  private historyMoveTarget?: number;
+  private browserServer?: BrowserServer;
+  private browser?: Browser;
+  private context?: BrowserContext;
+  private pageRef?: Page;
+  private proxy?: BrowserEgressProxy;
+  private launchPromise?: Promise<BrowserServer>;
   private pageVersion = 0;
   private networkCheck?: NetworkCheck;
   private operation: Promise<void> = Promise.resolve();
@@ -38,98 +65,161 @@ class BrowserSession {
   private lastMemoryLog = 0;
   private peakCombinedRssKb = 0;
   private stopPromise?: Promise<void>;
+  private directory?: string;
   private readonly onClosed: () => void;
 
   constructor(onClosed: () => void) {
     this.onClosed = onClosed;
   }
 
+  get pid() { return this.browserServer?.process().pid; }
+
   async start() {
     const browserSessionId = this.id;
+    let launchOptions: Awaited<ReturnType<typeof buildLaunchOptions>> | undefined;
     logger.info("browser", "session.starting", { browserSessionId });
     try {
-      await this.cdp.start(() => {
-        if (process.platform === "linux") void this.monitorMemory();
+      const licenseKey = process.env.CLOAKBROWSER_LICENSE_KEY?.trim();
+      if (!licenseKey) throw new BrowserError("云机未设置 CLOAKBROWSER_LICENSE_KEY", 503);
+
+      const cacheHome = process.env.XDG_CACHE_HOME?.trim() || join(process.env.HOME?.trim() || tmpdir(), ".cache");
+      const cloakCache = process.env.CLOAKBROWSER_CACHE_DIR?.trim() || join(cacheHome, "tuntunshu", "cloakbrowser");
+      process.env.CLOAKBROWSER_CACHE_DIR = resolve(cloakCache);
+      const directory = await mkdtemp(join(tmpdir(), "tts-cloakbrowser-"));
+      this.directory = directory;
+      this.closed.signal.throwIfAborted();
+
+      this.proxy = await createBrowserEgressProxy(() => {
+        logger.warn("browser", "network.blocked", { browserSessionId });
       });
-      const { targetId } = await this.cdp.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" });
-      this.targetId = targetId;
-      const { sessionId } = await this.cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
-      this.attached = sessionId;
-      await this.cdp.send("Target.setDiscoverTargets", { discover: true });
-      await this.page("Page.enable");
-      await this.page("Emulation.setDeviceMetricsOverride", { ...VIEWPORT, deviceScaleFactor: 1, mobile: false });
-      await this.page("Emulation.setUserAgentOverride", { userAgent: FIXED_USER_AGENT });
-      await this.page("Fetch.enable", { patterns: [{ urlPattern: "*", resourceType: "Document" }] });
+      this.closed.signal.throwIfAborted();
+
+      const browserEnv = {
+        PATH: process.env.PATH,
+        LANG: process.env.LANG,
+        LC_ALL: process.env.LC_ALL,
+        TZ: process.env.TZ,
+        HOME: directory,
+        TMPDIR: directory,
+        CLOAKBROWSER_CACHE_DIR: process.env.CLOAKBROWSER_CACHE_DIR,
+      };
+      launchOptions = await buildLaunchOptions({
+        licenseKey,
+        proxy: { server: this.proxy.server, bypass: "<-loopback>" },
+        args: [
+          `--window-size=${VIEWPORT.width},${VIEWPORT.height}`,
+          "--disable-quic",
+          "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        ],
+        launchOptions: { env: browserEnv, timeout: 120_000 },
+      });
+      this.closed.signal.throwIfAborted();
+
+      const launching = chromium.launchServer(launchOptions);
+      this.launchPromise = launching;
+      const browserServer = await launching;
+      this.browserServer = browserServer;
+      if (this.launchPromise === launching) this.launchPromise = undefined;
+      this.closed.signal.throwIfAborted();
+      const child = browserServer.process();
+      if (child.pid) logger.info("browser", "process.spawned", { browserSessionId, pid: child.pid });
+      for (const stream of [child.stdout, child.stderr])
+        stream?.on("data", (chunk: Buffer) => logger.debug("browser", "process.output", { browserSessionId, bytes: chunk.byteLength }));
+      child.once("error", error => {
+        const spawnError = error as NodeJS.ErrnoException;
+        logger.error("browser", "process.error", { browserSessionId, code: spawnError.code, errno: spawnError.errno });
+        void this.stop("process_error");
+      });
+      child.once("exit", (code, signal) => {
+        const record = this.stopPromise ? logger.info : logger.warn;
+        record("browser", "process.exit", { browserSessionId, code, signal });
+        if (!this.stopPromise) void this.stop("process_exit");
+      });
+      browserServer.once("close", () => {
+        if (!this.stopPromise) void this.stop("process_exit");
+      });
+      if (!child.pid) throw new BrowserError("CloakBrowser 无法创建浏览器进程", 503);
+      if (process.platform === "linux") void this.monitorMemory();
+
+      const browser = await chromium.connect(browserServer.wsEndpoint(), { timeout: 15_000 });
+      this.browser = browser;
+      guardBrowser(browser, launchOptions);
+      browser.once("disconnected", () => { if (!this.stopPromise) void this.stop("browser_disconnected"); });
+      const context = await browser.newContext({ viewport: null, serviceWorkers: "block", acceptDownloads: false });
+      this.context = context;
+      await context.route("**/*", route => this.routeRequest(route));
+      const page = await context.newPage();
+      this.pageRef = page;
+      page.on("framenavigated", frame => {
+        if (frame === page.mainFrame()) this.recordNavigation(frame.url());
+      });
+      page.on("popup", popup => {
+        void popup.close().catch(() => undefined);
+        logger.info("browser", "page.popup_closed", { browserSessionId });
+      });
+      page.once("close", () => { if (!this.stopPromise) void this.stop("page_closed"); });
       this.ensureRunning();
       this.touch();
-      logger.info("browser", "session.started", { browserSessionId, pid: this.cdp.pid, viewport: VIEWPORT });
+      logger.info("browser", "session.started", { browserSessionId, pid: this.pid, viewport: VIEWPORT });
       return this;
     } catch (error) {
       if (!this.stopPromise) logger.error("browser", "session.start_failed", { browserSessionId });
       await this.stop("startup_failed");
       if (error instanceof BrowserError) throw error;
-      throw new BrowserError("Obscura 启动失败，请检查云机上的版本及 CDP 配置", 503);
+      const licenseError = error instanceof CloakBrowserLicenseError
+        ? error
+        : launchOptions && licenseErrorFrom(error, launchOptions.env?.CLOAKBROWSER_LICENSE_STATUS_FILE);
+      if (licenseError)
+        throw new BrowserError("CloakBrowser 授权失败或会话额度已用完，请检查授权 Key", 503);
+      throw new BrowserError("CloakBrowser 启动失败，请检查云机网络和授权配置", 503);
     }
   }
 
-  private page<T = Record<string, unknown>>(method: string, params?: object) {
-    return this.cdp.send<T>(method, params, this.attached);
+  private async routeRequest(route: Route) {
+    try {
+      if (this.stopPromise) throw new Error("Session stopping");
+      browserUrl(route.request().url());
+      await route.continue();
+    } catch {
+      logger.warn("browser", "network.blocked", { browserSessionId: this.id });
+      await route.abort("blockedbyclient").catch(() => undefined);
+    }
   }
 
-  private async onEvent({ method, sessionId, params }: CdpEvent): Promise<void> {
-    if (this.stopPromise) return;
-    if (method === "Target.targetCreated") {
-      const target = params?.targetInfo as { type: string; targetId: string };
-      if (this.targetId && target?.type === "page" && target.targetId !== this.targetId) {
-        await this.cdp.send("Target.closeTarget", { targetId: target.targetId });
-        logger.info("browser", "page.popup_closed", { browserSessionId: this.id });
-      }
+  private recordNavigation(url: string) {
+    this.pageVersion++;
+    if (this.historyMoveTarget !== undefined && this.history[this.historyMoveTarget]?.url === url) {
+      this.historyIndex = this.historyMoveTarget;
+    } else if (url !== this.history[this.historyIndex]?.url) {
+      this.history.splice(this.historyIndex + 1);
+      this.history.push({ url, title: "" });
+      this.historyIndex = this.history.length - 1;
     }
-    if (method === "Target.targetDestroyed" && params?.targetId === this.targetId) return this.stop("target_closed");
-    if (sessionId !== this.attached) return;
-    if (method === "Fetch.requestPaused") {
-      // Dispatch independently: Page.navigate waits for this response. Obscura also
-      // enforces its private-network policy at DNS resolution, including subresources.
-      const requestId = params?.requestId;
-      const request = params?.request as { url: string };
-      try {
-        await validateBrowserUrl(request.url);
-      } catch {
-        logger.warn("browser", "navigation.blocked", { browserSessionId: this.id });
-        await this.page("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
-        return;
-      }
-      await this.page("Fetch.continueRequest", { requestId });
-    } else if (method === "Page.navigatedWithinDocument") {
-      this.pageVersion++;
-    } else if (method === "Page.frameNavigated") {
-      const frame = params?.frame as { parentId?: string; url?: string };
-      if (!frame?.parentId && frame?.url) {
-        this.pageVersion++;
-        if (frame.url !== "about:blank") browserUrl(frame.url);
-        logger.info("browser", "navigation.frame", { browserSessionId: this.id });
-      }
-    }
+    this.historyMoveTarget = undefined;
+    if (url !== "about:blank") logger.info("browser", "navigation.frame", { browserSessionId: this.id });
   }
 
   private async status(): Promise<BrowserStatus> {
-    const { currentIndex, entries } = await this.page<History>("Page.getNavigationHistory");
-    const current = entries[currentIndex];
-    if (current.url !== "about:blank") {
-      try { browserUrl(current.url); } catch {
+    const page = this.pageRef;
+    if (!page) throw new BrowserError("浏览器页面尚未就绪", 409);
+    const currentUrl = page.url();
+    if (currentUrl !== "about:blank") {
+      try { browserUrl(currentUrl); } catch {
         await this.stop("invalid_navigation");
         throw new BrowserError("页面地址不符合访问限制，浏览器已停止", 409);
       }
     }
+    const title = await page.title().catch(() => "");
+    this.history[this.historyIndex] = { url: currentUrl, title };
     return {
       sessionId: this.id,
       pageVersion: this.pageVersion,
       status: this.stopPromise ? "stopping" : "running",
-      pid: this.cdp.pid ?? null,
-      currentUrl: current.url,
-      title: current.title.slice(0, 300),
-      canGoBack: currentIndex > 0 && entries[currentIndex - 1].url !== "about:blank",
-      canGoForward: currentIndex + 1 < entries.length,
+      pid: this.pid ?? null,
+      currentUrl,
+      title: title.slice(0, 300),
+      canGoBack: this.historyIndex > 0 && this.history[this.historyIndex - 1]?.url !== "about:blank",
+      canGoForward: this.historyIndex + 1 < this.history.length,
       startedAt: this.startedAt,
       lastUsedAt: new Date(this.lastUsedAt).toISOString(),
       networkCheck: this.networkCheck,
@@ -142,8 +232,11 @@ class BrowserSession {
 
   private async open(input: string) {
     const url = await validateBrowserUrl(input);
-    const { errorText } = await this.page<{ errorText?: string }>("Page.navigate", { url });
-    if (errorText) throw new BrowserError("网页加载失败，请检查地址或网络", 502);
+    try {
+      await this.requirePage().goto(url, { waitUntil: "commit", timeout: 30_000 });
+    } catch {
+      throw new BrowserError("网页加载失败，请检查地址或网络", 502);
+    }
   }
 
   navigate(input: string) {
@@ -155,30 +248,36 @@ class BrowserSession {
 
   checkNetwork() {
     return this.run("network_check", async () => {
-      // Only use a new session so diagnostic requests never carry a previous page's data.
-      const { entries } = await this.page<History>("Page.getNavigationHistory");
-      if (entries.length !== 1 || entries[0].url !== "about:blank") throw new BrowserError("请在新会话中检查出口", 409);
+      // Keep the diagnostic isolated from any cookies or storage from a site.
+      if (this.history.length !== 1 || this.requirePage().url() !== "about:blank")
+        throw new BrowserError("请在新会话中检查出口", 409);
       await this.open(traceUrl);
       if ((await this.status()).currentUrl !== traceUrl) throw new BrowserError("出口检测页面异常", 502);
-      const { result } = await this.page<{ result: { value?: unknown } }>("Runtime.evaluate", {
-        expression: `location.href === ${JSON.stringify(traceUrl)} && document.body.textContent.slice(0, 4096)`,
-        returnByValue: true,
-      });
-      const remote = readTrace(result.value);
+      const page = this.requirePage();
+      const [remoteText, browserAgent] = await Promise.all([
+        page.locator("body").innerText({ timeout: 10_000 }),
+        page.evaluate(() => navigator.userAgent),
+      ]);
+      const remote = readTrace(remoteText);
       const response = await fetch(traceUrl, {
-        headers: { "User-Agent": FIXED_USER_AGENT }, credentials: "omit", redirect: "error", cache: "no-store",
+        headers: { "User-Agent": browserAgent }, credentials: "omit", redirect: "error", cache: "no-store",
         signal: AbortSignal.any([this.closed.signal, AbortSignal.timeout(10_000)]),
       });
       if (!response.ok) throw new BrowserError("服务端出口检测失败", 502);
       const local = readTrace(await response.text());
       this.networkCheck = {
         sameIp: remote.ip === local.ip,
-        sameUserAgent: remote.agent === local.agent && local.agent === FIXED_USER_AGENT,
+        sameUserAgent: remote.agent === local.agent && remote.agent === browserAgent,
         checkedAt: new Date().toISOString(),
       };
       logger.info("browser", "network.checked", { browserSessionId: this.id, ...this.networkCheck });
       return this.status();
     });
+  }
+
+  private requirePage() {
+    if (!this.pageRef || this.stopPromise) throw new BrowserError("浏览器会话已结束", 409);
+    return this.pageRef;
   }
 
   private ensurePage(version: string | undefined) {
@@ -187,50 +286,54 @@ class BrowserSession {
 
   action(input: BrowserAction, version: string | undefined) {
     return this.run(input.action, async () => {
-      // A queued input belongs to the page the administrator actually saw.
       this.ensurePage(version);
+      const page = this.requirePage();
       switch (input.action) {
         case "back":
         case "forward": {
-          const { currentIndex, entries } = await this.page<History>("Page.getNavigationHistory");
-          const target = entries[currentIndex + (input.action === "back" ? -1 : 1)];
+          const targetIndex = this.historyIndex + (input.action === "back" ? -1 : 1);
+          const target = this.history[targetIndex];
           if (target && target.url !== "about:blank") {
             await validateBrowserUrl(target.url);
-            // Obscura services Fetch.requestPaused during page-initiated navigation.
-            // Its synchronous navigateToHistoryEntry waits inside the CDP dispatcher.
-            const { exceptionDetails } = await this.page("Runtime.evaluate", {
-              expression: input.action === "back" ? "history.back()" : "history.forward()",
-              returnByValue: true,
-            });
-            if (exceptionDetails) throw new BrowserError("历史导航失败", 502);
+            this.historyMoveTarget = targetIndex;
+            try {
+              const previousUrl = page.url();
+              const response = input.action === "back"
+                ? await page.goBack({ waitUntil: "commit", timeout: 30_000 })
+                : await page.goForward({ waitUntil: "commit", timeout: 30_000 });
+              if (!response && page.url() === previousUrl) throw new BrowserError("历史导航失败", 502);
+              if (this.historyIndex !== targetIndex && page.url() === target.url) {
+                this.historyIndex = targetIndex;
+                this.pageVersion++;
+              }
+            } finally {
+              this.historyMoveTarget = undefined;
+            }
           }
           break;
         }
-        case "reload": {
-          await validateBrowserUrl((await this.status()).currentUrl);
-          const { errorText } = await this.page("Page.reload");
-          if (errorText) throw new BrowserError("网页刷新失败，请检查地址或网络", 502);
+        case "reload":
+          await validateBrowserUrl(page.url());
+          await page.reload({ waitUntil: "commit", timeout: 30_000 });
           break;
-        }
         case "click":
-          for (const type of ["mousePressed", "mouseReleased"]) {
-            if (version !== String(this.pageVersion)) break;
-            await this.page("Input.dispatchMouseEvent", { type, x: input.x, y: input.y, button: "left", clickCount: 1 });
-          }
+          await page.mouse.click(input.x, input.y);
           break;
-        case "scroll": {
-          const { x, y, deltaX, deltaY } = input;
-          await this.page("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX, deltaY });
+        case "scroll":
+          await page.mouse.move(input.x, input.y);
+          await page.mouse.wheel(input.deltaX, input.deltaY);
           break;
-        }
         case "text":
-          await this.page("Input.insertText", { text: input.text });
+          await page.keyboard.insertText(input.text);
           break;
         case "key": {
-          const { key, code, modifiers = 0 } = input;
-          const text = [...key].length === 1 && !(modifiers & 7) ? key : undefined;
-          await this.page("Input.dispatchKeyEvent", { type: "keyDown", key, code, modifiers, text });
-          if (version === String(this.pageVersion)) await this.page("Input.dispatchKeyEvent", { type: "keyUp", key, code, modifiers });
+          const modifiers = [
+            input.modifiers && input.modifiers & 2 ? "Control" : "",
+            input.modifiers && input.modifiers & 1 ? "Alt" : "",
+            input.modifiers && input.modifiers & 4 ? "Meta" : "",
+            input.modifiers && input.modifiers & 8 ? "Shift" : "",
+          ].filter(Boolean);
+          await page.keyboard.press([...modifiers, input.key].join("+"));
           break;
         }
       }
@@ -241,12 +344,10 @@ class BrowserSession {
   screenshot(version: string | undefined) {
     return this.run("screenshot", async () => {
       this.ensurePage(version);
-      const { data } = await this.page<{ data: string }>("Page.captureScreenshot", {
-        format: "jpeg", quality: 70, captureBeyondViewport: false,
-      });
+      const image = await this.requirePage().screenshot({ type: "jpeg", quality: 70, animations: "disabled", fullPage: false });
       this.ensurePage(version);
-      if (!data) throw new BrowserError("截图失败，请检查 Obscura 的渲染支持", 502);
-      return Buffer.from(data, "base64");
+      if (!image.length) throw new BrowserError("截图失败，请检查 CloakBrowser 的渲染支持", 502);
+      return image;
     });
   }
 
@@ -256,12 +357,26 @@ class BrowserSession {
     clearTimeout(this.memoryTimer);
     this.closed.abort();
     logger.info("browser", "session.stopping", { browserSessionId: this.id, reason });
-    this.stopPromise = this.cdp.stop().finally(() => {
+    this.stopPromise = (async () => {
+      const launching = this.launchPromise;
+      if (launching) {
+        const server = await launching.catch(() => undefined);
+        if (server && !this.browserServer) this.browserServer = server;
+      }
+      await this.context?.close().catch(() => undefined);
+      await this.browser?.close().catch(() => undefined);
+      if (this.browserServer) {
+        await this.browserServer.close().catch(async () => this.browserServer?.kill().catch(() => undefined));
+      }
+      await this.proxy?.close().catch(() => undefined);
+      if (this.directory) await rm(this.directory, { recursive: true, force: true }).catch(() => {
+        logger.warn("browser", "process.cleanup_failed", { browserSessionId: this.id });
+      });
       logger.info("browser", "session.stopped", {
         browserSessionId: this.id, reason, peakCombinedRssKb: this.peakCombinedRssKb || undefined,
       });
       this.onClosed();
-    });
+    })();
     return this.stopPromise;
   }
 
@@ -275,23 +390,22 @@ class BrowserSession {
   }
 
   private async monitorMemory() {
-    if (!this.cdp.pid) return;
-    const status = await readFile(`/proc/${this.cdp.pid}/status`, "utf8").catch(() => "");
+    const pid = this.pid;
+    if (!pid) return;
+    const memory = await processTreeMemory(pid);
     if (this.stopPromise) return;
-    const rssKb = Number(/^VmRSS:\s+(\d+)/m.exec(status)?.[1]);
-    const peakKb = Number(/^VmHWM:\s+(\d+)/m.exec(status)?.[1]);
+    const { rssKb, peakKb, processCount } = memory;
     const nodeRssKb = Math.round(process.memoryUsage.rss() / 1024);
     if (rssKb) this.peakCombinedRssKb = Math.max(this.peakCombinedRssKb, rssKb + nodeRssKb);
-    const context = { browserSessionId: this.id, rssKb, peakKb, nodeRssKb, peakCombinedRssKb: this.peakCombinedRssKb };
-    // The V8 heap cap does not include raster surfaces or native allocations.
+    const context = { browserSessionId: this.id, rssKb, peakKb, processCount, nodeRssKb, peakCombinedRssKb: this.peakCombinedRssKb };
     const limit = Number(process.env.TTS_BROWSER_RSS_LIMIT_MB);
     const limitMb = Number.isSafeInteger(limit) && limit > 0 ? limit : 400;
     if (rssKb && rssKb + nodeRssKb >= limitMb * 1024) {
-      logger.warn("obscura", "process.memory_limit", { ...context, limitMb });
+      logger.warn("browser", "process.memory_limit", { ...context, limitMb });
       return this.stop("memory_limit");
     }
     if (rssKb && Date.now() - this.lastMemoryLog >= 60_000) {
-      logger.info("obscura", "process.memory", context);
+      logger.info("browser", "process.memory", context);
       this.lastMemoryLog = Date.now();
     }
     this.memoryTimer = setTimeout(() => void this.monitorMemory(), 2_000);
@@ -375,7 +489,7 @@ browser.use("*", bodyLimit({ maxSize: 16_384, onError: c => c.json({ error: "浏
 browser.onError((error, c) => {
   if (error instanceof BrowserError) return c.json({ error: error.message }, error.status);
   if (error instanceof z.ZodError || error instanceof SyntaxError) return c.json({ error: "浏览器请求格式不正确" }, 400);
-  return c.json({ error: "浏览器操作失败，请检查 Obscura 版本和渲染支持" }, 502);
+  return c.json({ error: "浏览器操作失败，请检查 CloakBrowser 状态和网页地址" }, 502);
 });
 
 browser.get("/session", async c => c.json({ session: active && !starting ? await active.refreshStatus() : null }));
@@ -401,5 +515,7 @@ browser.get("/session/screenshot", async c => {
   const image = await session(c.req.header("X-TTS-Browser-Session")).screenshot(c.req.header("X-TTS-Browser-Page"));
   c.header("Cache-Control", "no-store");
   c.header("Content-Type", "image/jpeg");
-  return c.body(new Uint8Array(image.buffer, image.byteOffset, image.byteLength));
+  const body = new ArrayBuffer(image.byteLength);
+  new Uint8Array(body).set(image);
+  return c.body(body);
 });

@@ -11,11 +11,11 @@ export default function BrowserPage() {
   const disabled = !!busy || !session;
 
   return (
-    <section className="mx-auto grid max-w-6xl grid-cols-1 gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <section className="flex h-full min-h-0 w-full flex-col gap-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-2xl font-semibold">浏览器验证</h1>
-          <p className="mt-1 text-sm text-muted">在部署云机上使用 Obscura 手动登录和完成人机验证。停止浏览器会结束临时会话。</p>
+          <h1 className="text-xl font-semibold">浏览器验证</h1>
+          <p className="text-sm text-muted">在部署云机上使用 CloakBrowser 手动登录和完成人机验证。停止浏览器会结束临时会话。</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {session ? <>
@@ -24,9 +24,9 @@ export default function BrowserPage() {
           </> : <Button isPending={busy === "start"} onPress={() => send("start")}><Play />启动浏览器</Button>}
         </div>
       </div>
-      {error && <p role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">{error}</p>}
-      <div className="overflow-hidden rounded-xl border border-separator bg-surface">
-        <form className="flex flex-wrap items-center gap-1 border-b border-separator p-2" onSubmit={event => {
+      {error && <p role="alert" className="shrink-0 rounded-lg bg-danger/10 p-3 text-sm text-danger">{error}</p>}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-separator bg-surface">
+        <form className="flex shrink-0 flex-wrap items-center gap-1 border-b border-separator p-2" onSubmit={event => {
           event.preventDefault();
           if (!disabled && address.trim()) send("navigate");
         }}>
@@ -40,7 +40,7 @@ export default function BrowserPage() {
           </TextField>
           <Button type="submit" variant="secondary" className="ml-auto" isDisabled={disabled || !address.trim()} isPending={busy === "navigate"}>前往</Button>
         </form>
-        <div className="grid min-h-[min(50dvh,440px)] place-items-center bg-background/60">
+        <div className="grid min-h-0 flex-1 place-items-center overflow-auto bg-background/60">
           {busy ? <p role="status" className="text-sm text-muted">{
             busy === "start" ? "正在启动浏览器…" : busy === "stop" ? "正在停止浏览器…" : busy === "network-check" ? "正在检测出口…" : "正在载入网页…"
           }</p> : session && !blank ? <Viewport key={viewKey} session={session} onFrameLost={onFrameLost}
@@ -51,17 +51,17 @@ export default function BrowserPage() {
             {session && <Button variant="outline" isDisabled={disabled} isPending={busy === "network-check"} onPress={() => send("network-check")}><Globe />检测出口 IP 和 UA</Button>}
           </div>}
         </div>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-separator px-4 py-3 text-sm text-muted">
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-t border-separator px-3 py-2 text-sm text-muted">
           <span className="flex items-center gap-2"><span className={`size-2 rounded-full ${session ? "bg-success" : "bg-muted"}`} />{busy === "stop" ? "正在停止" : busy === "start" ? "正在启动" : session ? "运行中" : "未启动"}</span>
           {session?.title && <span className="min-w-0 flex-1 truncate text-foreground">{session.title}</span>}
           {session?.pid && <span>PID {session.pid}</span>}
           {session && <span className="break-all font-mono text-xs">{session.sessionId}</span>}
         </div>
       </div>
-      {check && <p className={`text-sm ${check.sameIp && check.sameUserAgent ? "text-success" : "text-warning"}`}>
+      {check && <p className={`shrink-0 text-sm ${check.sameIp && check.sameUserAgent ? "text-success" : "text-warning"}`}>
         {new Date(check.checkedAt).toLocaleTimeString()} 检测结果：出口 IP {check.sameIp ? "一致" : "不同"}，User-Agent {check.sameUserAgent ? "一致" : "不同"}。
       </p>}
-      {session && !blank && <p className="text-sm text-muted">点击画面中的目标输入框后可输入或粘贴。按 Tab 或 Esc 退出输入，切换输入框请直接点击。登录后刷新网页，可检查当前会话是否仍然有效。</p>}
+      {session && !blank && <p className="shrink-0 text-sm text-muted">点击画面中的目标输入框后可输入或粘贴。按 Tab 或 Esc 退出输入，切换输入框请直接点击。登录后刷新网页，可检查当前会话是否仍然有效。</p>}
     </section>
   );
 }

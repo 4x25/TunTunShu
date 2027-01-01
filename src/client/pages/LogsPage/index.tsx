@@ -7,8 +7,8 @@ import { apiResponse } from "../../lib/api";
 import { useLogFeed } from "./useLogFeed";
 
 const levelColor = { error: "text-danger", warn: "text-warning", debug: "text-muted", info: "text-foreground" };
-const sourceNames = {
-  server: "服务", api: "管理 API", database: "数据库", task: "任务", gateway: "网关", browser: "浏览器", obscura: "Obscura",
+const sourceNames: Record<string, string> = {
+  server: "服务", api: "管理 API", database: "数据库", task: "任务", gateway: "网关", browser: "浏览器",
 };
 
 function LogRow({ item }: { item: ApplicationLog }) {
@@ -25,7 +25,7 @@ function LogRow({ item }: { item: ApplicationLog }) {
     <article className="grid grid-cols-[auto_auto_1fr_auto] items-start gap-x-3 gap-y-1 px-3 py-2 text-sm md:grid-cols-[165px_55px_90px_minmax(0,1fr)_auto]">
       <time className="text-muted tabular-nums" dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time>
       <span className={`font-medium uppercase ${levelColor[item.level]}`}>{item.level}</span>
-      <span className="text-muted">{sourceNames[item.source]}</span>
+      <span className="text-muted">{sourceNames[item.source] ?? "浏览器"}</span>
       <div className="col-span-full row-start-2 min-w-0 md:col-span-1 md:row-start-1 md:col-start-4">
         <details>
           <summary className="cursor-pointer break-all font-medium">{item.event}</summary>

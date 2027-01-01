@@ -101,11 +101,11 @@ export default function Viewport({ session: { sessionId, pageVersion }, onAction
   }, [ready]);
 
   return (
-    <div className="relative grid w-full place-items-center focus-within:ring-2 focus-within:ring-accent">
+    <div className="relative grid h-full min-h-0 w-full place-items-center focus-within:ring-2 focus-within:ring-accent">
       {tabHint && <p role="status" className="pointer-events-none absolute top-2 rounded-lg bg-surface px-3 py-2 text-sm shadow">已退出输入，请点击下一个输入框</p>}
       {frame ? <img
-        ref={image} src={frame} alt="Obscura 浏览器页面预览" draggable={false}
-        className="block h-auto w-full max-w-[min(1024px,92dvh)] cursor-default select-none"
+        ref={image} src={frame} alt="CloakBrowser 浏览器页面预览" draggable={false}
+        className="block h-auto max-h-full w-auto max-w-full cursor-default select-none object-contain"
         onLoad={() => setReady(true)}
         onError={() => loseFrame("画面加载失败，正在重试…")}
         onClick={event => {
@@ -121,7 +121,7 @@ export default function Viewport({ session: { sessionId, pageVersion }, onAction
         onBlur={event => { event.currentTarget.value = ""; }}
         onKeyDown={event => {
           if (document.activeElement !== event.currentTarget) return;
-          // Obscura dispatches Tab but does not move the focus to the next field.
+          // Keep Tab available to leave remote input mode without moving the local focus.
           if (event.key === "Tab") {
             event.preventDefault();
             event.currentTarget.blur();

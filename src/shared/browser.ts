@@ -1,4 +1,4 @@
-export const VIEWPORT = { width: 1024, height: 768 } as const;
+export const VIEWPORT = { width: 1440, height: 900 } as const;
 
 export type BrowserStatus = {
   sessionId: string;

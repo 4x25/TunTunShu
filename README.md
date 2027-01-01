@@ -156,28 +156,28 @@ TTS_TEST_PG_BIN=/path/to/postgresql/bin npm test
 
 ### 部署
 
-生产启动前会通过 `scripts/install-obscura.mjs` 自动下载并校验 [Obscura](https://github.com/h4ckf0r0day/obscura/releases) v0.3.0 的官方 Linux x86_64 或 arm64 标准渲染版，保存到用户缓存目录并复用已有可执行文件。运行用户需要有网络访问 GitHub Release、可写的缓存目录和执行权限。也可以通过 `OBSCURA_BIN` 指向云机预装的二进制，跳过自动下载。自编译时在 Obscura 仓库执行 `cargo build --release -p obscura-cli --bin obscura --features render`，推荐在资源充足的机器上构建。所用版本需支持 `serve --ready-file`、CDP Bearer 鉴权和 JPEG 截图（[对照源码](https://github.com/h4ckf0r0day/obscura/tree/d7f03a4f6effda4907c6ea2464120dc30bff32c5)）。
+云机需在部署环境中配置 CloakBrowser 授权 Key：
 
 | 配置 | 默认值与作用 |
 | --- | --- |
-| `OBSCURA_BIN` | 可选。指定预装的 Obscura 命令或绝对路径，设置后跳过自动下载。 |
-| `TTS_OBSCURA_INSTALL_DIR` | 可选。自动下载二进制的版本目录父路径，`v0.3.0` 会作为下级目录；默认使用 `$XDG_CACHE_HOME/tuntunshu/obscura` 或 `$HOME/.cache/tuntunshu/obscura`。 |
-| `OBSCURA_FONT_DIR` | 可选。中文显示为方框时，指定含中文字体的目录，支持 TTF、TTC、OTF、OTC。目录会递归加载，建议只放需要的字体。 |
-| `OBSCURA_V8_FLAGS` | `--max-old-space-size=256 --max-semi-space-size=4 --optimize-for-size`，限制 V8 老生代和新生代半空间，单位为 MiB。 |
+| `CLOAKBROWSER_LICENSE_KEY` | 必填。由部署环境注入，不要提交到仓库或放进浏览器端配置。 |
+| `CLOAKBROWSER_CACHE_DIR` | 可选。浏览器二进制缓存目录；默认使用 `$XDG_CACHE_HOME/tuntunshu/cloakbrowser` 或 `$HOME/.cache/tuntunshu/cloakbrowser`。目录需要可写。 |
 | `TTS_BROWSER_IDLE_MS` | `1800000`（30 分钟），最小 `60000`。状态和截图轮询不延长空闲时间。 |
-| `TTS_BROWSER_RSS_LIMIT_MB` | `400`。Linux 上每 2 秒采样 Node.js 和 Obscura 的合计 RSS，达到阈值就停止浏览器。 |
+| `TTS_BROWSER_RSS_LIMIT_MB` | `400`。Linux 上每 2 秒采样 Node.js 和浏览器进程树的合计 RSS，达到阈值就停止浏览器。 |
 
-生产入口 `npm start` 在管理员点击「启动浏览器」后才创建子进程。Vite 开发入口的启动接口返回 503。每个进程保留一个页面、一个 CDP 连接，使用 1024 × 768 视口和 JPEG 预览。CDP 监听 `127.0.0.1` 的随机端口，每次启动生成独立密钥。导航限公网 HTTP(S) 地址，服务端校验地址和 DNS 结果，同时保留 Obscura 的私网访问保护。多实例部署时，请将同一管理会话的请求路由到同一进程。
+浏览器只在管理员点击「启动浏览器」后创建。首次启动会下载 CloakBrowser 浏览器二进制，云机需能访问 CloakBrowser 的授权与下载服务，并提供可写缓存目录。每个服务进程保留一个页面，使用 1440 × 900 视口和 JPEG 预览。所有 HTTP(S) 流量经过仅监听本机回环地址的代理；代理逐个检查请求的 URL 和 DNS 结果，并连接到已校验的公网 IP，拦截私网、保留地址和 DNS 重绑定。Chromium 的回环代理绕过已关闭。多实例部署时，请将同一管理会话的请求路由到同一进程。
+
+CloakBrowser 二进制需要有效的授权 Key；免费 Key 当前限制为一个并发会话。若服务部署在自己的基础设施上并向第三方提供浏览器会话，请确认所用授权覆盖这种托管服务场景；具体许可范围以 [CloakBrowser 条款](https://cloakbrowser.dev/legal) 和[二进制许可](https://github.com/CloakHQ/CloakBrowser/blob/main/BINARY-LICENSE.md)为准。
 
 ### 云机验收
 
-1. 登录管理台，打开「浏览器验证」并启动。可在新会话的空白页点击「检测出口 IP 和 UA」。浏览器和后端将分别访问 `https://www.cloudflare.com/cdn-cgi/trace`；页面显示两项对比结果和时间。浏览器与管理台的上游请求默认共用 `src/server/request-headers.ts` 中的固定 User-Agent，站点启用的自定义同名请求头仍优先。检测结果仅代表当次到 Cloudflare 的链路。
+1. 登录管理台，打开「浏览器验证」并启动。可在新会话的空白页点击「检测出口 IP 和 UA」。浏览器和后端将分别访问 `https://www.cloudflare.com/cdn-cgi/trace`；页面显示两项对比结果和时间。检测使用 CloakBrowser 当前 User-Agent。检测结果仅代表当次到 Cloudflare 的链路。
 2. 在地址栏输入完整网址并按回车。可在画面上滚动，点击目标输入框后输入或粘贴。按 Tab 或 Esc 退出输入，切换输入框请直接点击。网页切换、画面中断或操作失败时，等待新画面并重新点击输入框。用自己的测试账号手动完成验证和登录，检查前进、后退、刷新及网站正常续期后能否保持登录。具体结果取决于目标站点的会话策略和浏览器兼容性。
-3. 点击「会话日志」查看 `process.memory`，停止后查看 `session.stopped` 的 `peakCombinedRssKb`（采样峰值，KiB）。在 512 MB 云机上同时核对平台的内存峰值，给系统、数据库和其他任务预留空间。采样间隔内可能出现更高的瞬时占用。触发 `process.memory_limit` 时可减少字体、并发任务或网页负载。
+3. 点击「会话日志」查看 `process.memory`，停止后查看 `session.stopped` 的 `peakCombinedRssKb`（采样峰值，KiB）。在 512 MB 云机上同时核对平台的内存峰值，给系统、数据库和其他任务预留空间。采样间隔内可能出现更高的瞬时占用。触发 `process.memory_limit` 时可减少并发任务或网页负载。
 
 ## 应用日志
 
-`/#/logs` 汇总服务启停、数据库迁移、HTTP、管理 API、任务、网关、Obscura 进程和浏览器操作。可按时间、级别、来源、关键词、请求 ID、任务 ID 和浏览器会话 ID 筛选。管理 API 和网关响应中的 `X-TTS-Request-Id` 可用于定位请求。最新一页实时更新，历史页每页 200 条。浏览器操作只记录类型和耗时，进程输出只统计字节数；密码、令牌、Cookie、浏览器存储、请求正文和键盘输入原文均排除在应用日志之外。
+`/#/logs` 汇总服务启停、数据库迁移、HTTP、管理 API、任务、网关、浏览器进程和操作。可按时间、级别、来源、关键词、请求 ID、任务 ID 和浏览器会话 ID 筛选。管理 API 和网关响应中的 `X-TTS-Request-Id` 可用于定位请求。最新一页实时更新，历史页每页 200 条。浏览器操作只记录类型和耗时，进程输出只统计字节数；密码、令牌、Cookie、浏览器存储、请求正文和键盘输入原文均排除在应用日志之外。
 
 迁移版本 7 创建 `public.application_logs`。`TTS_LOG_LEVEL` 默认为 `info`，可选 `debug`、`info`、`warn`、`error`。成功的高频轮询按 `debug` 记录。服务启动时及之后每小时清理一次，默认保留最近 7 天、最多 50,000 条，可分别设置 `TTS_LOG_RETENTION_DAYS` 和 `TTS_LOG_MAX_ROWS`。数据库暂时不可用时，每个进程在内存中保留最近 1,000 条待写日志，恢复后补写；实时流仍可接收该进程的新事件。
 

@@ -9,7 +9,7 @@ export default defineConfig(({ mode }) => {
   if (mode === "userscript") return { build: userscriptConfig() };
   if (mode === "server") {
     return {
-      ssr: { noExternal: true },
+      ssr: { noExternal: true, external: ["cloakbrowser", "playwright-core"] },
       build: {
         ssr: "src/server/index.ts",
         outDir: "dist/server",

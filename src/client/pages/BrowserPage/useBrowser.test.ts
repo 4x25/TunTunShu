@@ -210,8 +210,8 @@ it("按画面缩放映射点击，合并滚轮并只提交一次输入法文本�
   input.dispatchEvent(new InputEvent("input", { bubbles: true }));
   expect(input.value).toBe("");
   expect(onAction.mock.calls.map(([event]) => event)).toEqual([
-    { action: "click", x: 512, y: 384 },
-    { action: "scroll", x: 512, y: 384, deltaX: 0, deltaY: 42 },
+    { action: "click", x: 720, y: 450 },
+    { action: "scroll", x: 720, y: 450, deltaX: 0, deltaY: 42 },
     { action: "key", key: "A", code: "KeyA", modifiers: 8 },
     { action: "text", text: "中文" },
   ]);

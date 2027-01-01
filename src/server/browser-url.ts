@@ -40,13 +40,20 @@ export function browserUrl(input: string) {
   return url;
 }
 
-export async function validateBrowserUrl(input: string) {
+export async function resolveBrowserDestination(input: string) {
   const url = browserUrl(input);
-  if (isIP(url.hostname.replace(/^\[|\]$/g, ""))) return url.href;
-  const addresses = await lookup(url.hostname, { all: true, verbatim: true }).catch(() => {
+  const hostname = url.hostname.replace(/^\[|\]$/g, "");
+  const family = isIP(hostname);
+  const addresses = family
+    ? [{ address: hostname, family }]
+    : await lookup(hostname, { all: true, verbatim: true }).catch(() => {
     throw new BrowserError("地址无法解析");
   });
   if (!addresses.length || addresses.some(({ address }) => !isPublic(address)))
     throw new BrowserError("出于安全原因不能访问内网或保留地址");
-  return url.href;
+  return { url, addresses };
+}
+
+export async function validateBrowserUrl(input: string) {
+  return (await resolveBrowserDestination(input)).url.href;
 }
