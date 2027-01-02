@@ -336,6 +336,9 @@ describe("云端浏览器", () => {
     const response = await request("/start");
     expect([200, 409]).toContain(response.status);
     await vi.waitFor(() => expect(entries.some(entry => entry.event === "process.memory_limit")).toBe(true));
+    expect(entries.find(entry => entry.event === "process.memory_limit")?.context).toMatchObject({
+      measuredMemoryKb: expect.any(Number), memorySource: expect.stringMatching(/^(cgroup|process_rss)$/),
+    });
     await browserManager.stop();
     expect(entries.some(entry => entry.event === "session.stopped" && entry.context.reason === "memory_limit")).toBe(true);
     expect(server.close).toHaveBeenCalledOnce();

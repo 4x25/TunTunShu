@@ -163,7 +163,7 @@ TTS_TEST_PG_BIN=/path/to/postgresql/bin npm test
 | `CLOAKBROWSER_LICENSE_KEY` | 必填。由部署环境注入，不要提交到仓库或放进浏览器端配置。 |
 | `CLOAKBROWSER_CACHE_DIR` | 可选。浏览器二进制缓存目录；默认使用 `$XDG_CACHE_HOME/tuntunshu/cloakbrowser` 或 `$HOME/.cache/tuntunshu/cloakbrowser`。目录需要可写。 |
 | `TTS_BROWSER_IDLE_MS` | `1800000`（30 分钟），最小 `60000`。状态和截图轮询不延长空闲时间。 |
-| `TTS_BROWSER_RSS_LIMIT_MB` | `400`。Linux 上每 2 秒采样 Node.js 和浏览器进程树的合计 RSS，达到阈值就停止浏览器。 |
+| `TTS_BROWSER_RSS_LIMIT_MB` | `400`。Linux 上每 2 秒采样应用容器的内存用量；无法读取 cgroup 用量时回退到 Node.js 与浏览器进程树的合计 RSS。达到阈值就停止浏览器。 |
 
 浏览器只在管理员点击「启动浏览器」后创建。首次启动会下载 CloakBrowser 浏览器二进制，云机需能访问 CloakBrowser 的授权与下载服务，并提供可写缓存目录。Railpack 部署会在最终运行镜像中安装 Chromium 所需的系统库和字体（见仓库根目录的 `railpack.json`）；其他运行环境也需提供相应依赖。每个服务进程保留一个页面，使用 1440 × 900 视口和 JPEG 预览。所有 HTTP(S) 流量经过仅监听本机回环地址的代理；代理逐个检查请求的 URL 和 DNS 结果，并连接到已校验的公网 IP，拦截私网、保留地址和 DNS 重绑定。Chromium 的回环代理绕过已关闭。多实例部署时，请将同一管理会话的请求路由到同一进程。
 

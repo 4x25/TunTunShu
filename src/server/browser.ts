@@ -42,6 +42,11 @@ async function processTreeMemory(rootPid: number) {
   return { rssKb, peakKb, processCount: visited.size };
 }
 
+async function containerMemoryKb() {
+  const bytes = Number((await readFile("/sys/fs/cgroup/memory.current", "utf8").catch(() => "")).trim());
+  return Number.isSafeInteger(bytes) && bytes > 0 ? Math.round(bytes / 1024) : undefined;
+}
+
 class BrowserSession {
   readonly id = randomUUID();
   private readonly startedAt = new Date().toISOString();
@@ -397,10 +402,16 @@ class BrowserSession {
     const { rssKb, peakKb, processCount } = memory;
     const nodeRssKb = Math.round(process.memoryUsage.rss() / 1024);
     if (rssKb) this.peakCombinedRssKb = Math.max(this.peakCombinedRssKb, rssKb + nodeRssKb);
-    const context = { browserSessionId: this.id, rssKb, peakKb, processCount, nodeRssKb, peakCombinedRssKb: this.peakCombinedRssKb };
+    const cgroupMemoryKb = await containerMemoryKb();
+    const measuredMemoryKb = cgroupMemoryKb ?? rssKb + nodeRssKb;
+    const memorySource = cgroupMemoryKb === undefined ? "process_rss" : "cgroup";
+    const context = {
+      browserSessionId: this.id, rssKb, peakKb, processCount, nodeRssKb,
+      cgroupMemoryKb, measuredMemoryKb, memorySource, peakCombinedRssKb: this.peakCombinedRssKb,
+    };
     const limit = Number(process.env.TTS_BROWSER_RSS_LIMIT_MB);
     const limitMb = Number.isSafeInteger(limit) && limit > 0 ? limit : 400;
-    if (rssKb && rssKb + nodeRssKb >= limitMb * 1024) {
+    if (measuredMemoryKb && measuredMemoryKb >= limitMb * 1024) {
       logger.warn("browser", "process.memory_limit", { ...context, limitMb });
       return this.stop("memory_limit");
     }
