@@ -165,7 +165,7 @@ TTS_TEST_PG_BIN=/path/to/postgresql/bin npm test
 | `TTS_BROWSER_IDLE_MS` | `1800000`（30 分钟），最小 `60000`。状态和截图轮询不延长空闲时间。 |
 | `TTS_BROWSER_RSS_LIMIT_MB` | `400`。Linux 上每 2 秒采样 Node.js 和浏览器进程树的合计 RSS，达到阈值就停止浏览器。 |
 
-浏览器只在管理员点击「启动浏览器」后创建。首次启动会下载 CloakBrowser 浏览器二进制，云机需能访问 CloakBrowser 的授权与下载服务，并提供可写缓存目录。每个服务进程保留一个页面，使用 1440 × 900 视口和 JPEG 预览。所有 HTTP(S) 流量经过仅监听本机回环地址的代理；代理逐个检查请求的 URL 和 DNS 结果，并连接到已校验的公网 IP，拦截私网、保留地址和 DNS 重绑定。Chromium 的回环代理绕过已关闭。多实例部署时，请将同一管理会话的请求路由到同一进程。
+浏览器只在管理员点击「启动浏览器」后创建。首次启动会下载 CloakBrowser 浏览器二进制，云机需能访问 CloakBrowser 的授权与下载服务，并提供可写缓存目录。Railpack 部署会在最终运行镜像中安装 Chromium 所需的系统库和字体（见仓库根目录的 `railpack.json`）；其他运行环境也需提供相应依赖。每个服务进程保留一个页面，使用 1440 × 900 视口和 JPEG 预览。所有 HTTP(S) 流量经过仅监听本机回环地址的代理；代理逐个检查请求的 URL 和 DNS 结果，并连接到已校验的公网 IP，拦截私网、保留地址和 DNS 重绑定。Chromium 的回环代理绕过已关闭。多实例部署时，请将同一管理会话的请求路由到同一进程。
 
 CloakBrowser 二进制需要有效的授权 Key；免费 Key 当前限制为一个并发会话。若服务部署在自己的基础设施上并向第三方提供浏览器会话，请确认所用授权覆盖这种托管服务场景；具体许可范围以 [CloakBrowser 条款](https://cloakbrowser.dev/legal) 和[二进制许可](https://github.com/CloakHQ/CloakBrowser/blob/main/BINARY-LICENSE.md)为准。
 
